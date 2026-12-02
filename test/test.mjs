@@ -712,6 +712,12 @@ await test("a CLI that exits before it has read its prompt, or prints what is no
   assert.deepEqual((await cx.rpc("ping", {})).result, {});
   assert.match((await cx.result(await cx.run({ prompt: "after all that", worker: "cx" }))).text, /^CODEX PONG/);
 });
+await test("a state folder deleted under a running server is made again: the next job runs and is not queued for ever", async () => {
+  rmSync(join(root, "state-codex"), { recursive: true, force: true });
+  const r = await cx.result(await cx.run({ prompt: "after the folder went", worker: "cx" }));
+  assert.match(r.text, /^CODEX PONG/, r.text);
+  assert.ok(existsSync(join(root, "state-codex", "slots")));
+});
 cx.stop();
 
 await test("without OPENCODE_TASKS the newer protocol is unknown, so a client falls back to initialize", async () => {

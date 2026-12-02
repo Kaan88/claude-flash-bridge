@@ -11,8 +11,8 @@
 // server starts (`opencode api model.list` / `agent.list`), cached per project folder, and written compactly
 // into the tool description; Claude is told (tools/list_changed) when a refresh changes them.
 import { execFile, spawn } from "node:child_process";
-import { createHash } from "node:crypto";
-import { createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, utimesSync, watchFile, writeFileSync } from "node:fs";
+import { createHash, randomBytes } from "node:crypto";
+import { chmodSync, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, utimesSync, watchFile, writeFileSync } from "node:fs";
 import * as profile from "./job-service.mjs";
 import { birth, ownsPort } from "./process-identity.mjs";
 import { fileURLToPath } from "node:url";
@@ -266,8 +266,27 @@ const MAX_CONCURRENT = Math.max(1, Number(process.env.OPENCODE_MAX_CONCURRENT ||
 const MAX_REPLY = Number(process.env.OPENCODE_MAX_REPLY_CHARS || 20000);
 const LAST_TEXT = 2000;
 const KEEP_MS = 24 * 60 * MIN;
-const STATE_DIR = process.env.OPENCODE_STATE_DIR || join(tmpdir(), "opencode-agent");
-mkdirSync(STATE_DIR, { recursive: true });
+// The state folder holds what jobs were asked and what they answered. Where the temp folder is one for all users
+// (Linux's /tmp) it is made for this user alone, and a folder of that name that belongs to someone else is not
+// used: this user's own, with the user id in its name, is.
+function stateDir() {
+  const dir = process.env.OPENCODE_STATE_DIR || join(tmpdir(), "opencode-agent");
+  mkdirSync(dir, { recursive: true, mode: 0o700 });
+  if (process.platform === "win32" || process.env.OPENCODE_STATE_DIR || typeof process.getuid !== "function") return dir;
+  try {
+    const st = statSync(dir);
+    if (st.uid !== process.getuid()) {
+      const own = `${dir}-${process.getuid()}`;
+      mkdirSync(own, { recursive: true, mode: 0o700 });
+      return own;
+    }
+    if (st.mode & 0o077) chmodSync(dir, 0o700);
+  } catch {
+    // as it is
+  }
+  return dir;
+}
+const STATE_DIR = stateDir();
 // Job files (state, raw event log) older than this many days are deleted when a server starts; 0 keeps them all.
 const KEEP_DAYS = Number(process.env.OPENCODE_KEEP_DAYS ?? 3);
 function pruneFiles(now = Date.now()) {
@@ -412,6 +431,16 @@ function tryTake(pool, size, jobId) {
         held.set(path, jobId);
         return path;
       } catch (e) {
+        if (e.code === "ENOENT") {
+          // the state folder was deleted under a running server (a temp cleaner): without it every job would
+          // queue for ever behind places nobody holds
+          try {
+            mkdirSync(SLOT_DIR, { recursive: true });
+            continue;
+          } catch {
+            break;
+          }
+        }
         if (e.code !== "EEXIST") break;
         if (!slotStale(path)) break;
         try {
@@ -967,15 +996,22 @@ function previousSession(session, exclude) {
     if (s?.session === session && s.id !== exclude && s.status !== "queued" && (s.running || s.serviceMode || s.magicContext !== undefined) && (!best || s.started > best.started)) best = s;
   };
   for (const j of jobs.values()) see(j.state);
+  let names = [];
+  try {
+    names = readdirSync(STATE_DIR);
+  } catch {
+    // no state folder: this instance's own jobs only
+  }
+  for (const f of names) {
+    if (!/^job_[a-z0-9]+_\d+(?:-[a-z0-9-]+)?\.json$/.test(f)) continue;
+    // each file by itself: one that can't be read this instant must not hide the session's job in another
     try {
-      for (const f of readdirSync(STATE_DIR)) {
-        if (!/^job_[a-z0-9]+_\d+(?:-[a-z0-9-]+)?\.json$/.test(f)) continue;
-        const raw = readFileSync(join(STATE_DIR, f), "utf8");
-        if (raw.includes(JSON.stringify(session))) see(JSON.parse(raw));
-      }
+      const raw = readFileSync(join(STATE_DIR, f), "utf8");
+      if (raw.includes(JSON.stringify(session))) see(JSON.parse(raw));
     } catch {
-      // a file being rewritten: the default worker is tried instead
+      // being rewritten, or deleted meanwhile
     }
+  }
   return best;
 }
 // Resolves a call to one worker and rewrites its arguments to what that worker runs. Returns an error text or "".
@@ -1223,20 +1259,41 @@ function clearCancel(id) {
 }
 const isPending = (s) => s.status === "running" || s.status === "queued";
 
+// True when the state reached the disk. The folder is best effort (this instance still answers from memory), but
+// it is made again when something deleted it, and the temporary file never stays behind.
 function saveState(state) {
   const tmp = `${statePath(state.id)}.${process.pid}.tmp`;
-  try {
-    writeFileSync(tmp, JSON.stringify(state));
-    renameSync(tmp, statePath(state.id));
-  } catch {
-    // the state folder is best effort: this instance still answers from memory
+  for (let attempt = 0; attempt < 2; attempt++) {
+    try {
+      writeFileSync(tmp, JSON.stringify(state));
+      renameSync(tmp, statePath(state.id));
+      return true;
+    } catch (e) {
+      if (e.code === "ENOENT" && attempt === 0) {
+        try {
+          mkdirSync(STATE_DIR, { recursive: true });
+          continue;
+        } catch {
+          // no folder: memory only
+        }
+      }
+      try {
+        unlinkSync(tmp);
+      } catch {
+        // never written
+      }
+      return false;
+    }
   }
+  return false;
 }
 
+// A job's state as an object, or null: a file that holds anything else (cut short, or not a job's) is no state.
 function readState(id) {
   if (!validId(id)) return null;
   try {
-    return JSON.parse(readFileSync(statePath(id), "utf8"));
+    const s = JSON.parse(readFileSync(statePath(id), "utf8"));
+    return s && typeof s === "object" && !Array.isArray(s) && typeof s.status === "string" ? s : null;
   } catch {
     return null;
   }
@@ -1565,7 +1622,9 @@ function finish(job, status, reply, ok = false) {
   s.ok = ok;
   s.reply = cap(reply, MAX_REPLY, s.log);
   s.finished = Date.now();
-  saveState(s);
+  // the end of a job is what other instances wait for: when the file can't be replaced this instant (Windows, while
+  // another process reads it), try again shortly instead of leaving it "running" on disk
+  if (!saveState(s)) for (const ms of [200, 1000, 5000]) setTimeout(() => saveState(s), ms).unref();
   releaseJob(s.id);
   clearCancel(s.id);
   return s;
