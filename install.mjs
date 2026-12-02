@@ -1,14 +1,16 @@
 #!/usr/bin/env node
-// Sets up the deepseek-flash bridge on this PC: OpenCode agents, Claude Code (user scope), Claude Desktop.
-// Run from this folder after copying it to ~/.claude/mcp-servers/opencode-agent:  node install.mjs
+// Sets up the bridge on this PC: the OpenCode agent, Claude Code (every account), Claude Desktop.
+// Run from this folder after copying it to ~/.claude/mcp-servers/workers:  node install.mjs
+// An installation from before 4.0.0 is moved to the new names first (migrate.mjs, "Renamed in 4.0.0" in the
+// README); while that installation is in use nothing is changed, unless WORKERS_MIGRATE_FORCE=1.
 import { execFileSync, execSync } from "node:child_process";
 import { copyFileSync, existsSync, mkdirSync, readFileSync, writeFileSync } from "node:fs";
-import { homedir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
+import { claudeJsonOf, migrate, SERVER } from "./migrate.mjs";
 
 const here = dirname(fileURLToPath(import.meta.url));
-const server = join(here, "server.mjs");
 const node = process.execPath;
 const stamp = new Date().toISOString().replace(/[:.]/g, "-");
 const ok = (m) => console.log(`ok    ${m}`);
@@ -81,13 +83,52 @@ function editJson(path, fn) {
   } catch (e) {
     return warn(`${path} could not be parsed (${e.message}); add the entries by hand`);
   }
-  copyFileSync(path, `${path}.bak-${stamp}`);
+  const before = JSON.stringify(data);
   fn(data);
+  if (JSON.stringify(data) === before) return ok(`${path} is as it should be`);
+  copyFileSync(path, `${path}.bak-${stamp}`);
   writeFileSync(path, JSON.stringify(data, null, 2) + "\n");
   ok(`${path} updated (backup .bak-${stamp})`);
 }
 
-// 1. OpenCode agents
+// 1. The names of before 4.0.0 go, and the server is registered as "workers" in every Claude account's own
+// configuration file and in Claude Desktop's, with the variables its old entry had (migrate.mjs).
+const desktop =
+  process.platform === "win32"
+    ? join(process.env.APPDATA || "", "Claude", "claude_desktop_config.json")
+    : process.platform === "darwin"
+      ? join(homedir(), "Library", "Application Support", "Claude", "claude_desktop_config.json")
+      : join(homedir(), ".config", "Claude", "claude_desktop_config.json");
+const done = await migrate({ home: homedir(), tmp: tmpdir(), here, node, desktop, env: serverEnv, force: process.env.WORKERS_MIGRATE_FORCE === "1", stamp });
+if (done.refused) {
+  console.log("\nNothing was changed: the installation from before 4.0.0 is in use.");
+  for (const reason of done.refused) console.log(`  ${reason}`);
+  console.log(
+    "Let its jobs finish (or cancel them), close the Claude sessions that use it, and wait until its worker service has stopped " +
+      "(ten minutes after the last job) or end that process. Then run this setup again. WORKERS_MIGRATE_FORCE=1 migrates anyway; jobs still running are then lost.",
+  );
+  process.exit(1);
+}
+const server = done.server;
+for (const file of done.registered) ok(`"${SERVER}" is registered in ${file}`);
+// Claude Code has not made its configuration file yet: its own command makes it. Without a shell where there is
+// a choice: a folder name with a quote, a dollar sign or a backtick in it would otherwise be read by the shell.
+// On Windows `claude` may be a .cmd, which only a shell starts; a path there can hold no quote.
+if (!done.registered.includes(claudeJsonOf(join(homedir(), ".claude"), join(homedir(), ".claude")))) {
+  const claudeCli = (args, stdio) =>
+    process.platform === "win32"
+      ? execSync(`claude ${args.map((a) => (/^[\w./:=@-]+$/.test(a) ? a : `"${a}"`)).join(" ")}`, { stdio })
+      : execFileSync("claude", args, { stdio });
+  try {
+    const envArgs = Object.entries(serverEnv).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
+    claudeCli(["mcp", "add", "--scope", "user", ...envArgs, SERVER, "--", node, server], "inherit");
+    ok(`Claude Code: ${SERVER} registered (user scope)`);
+  } catch {
+    warn(`Claude Code CLI not found or failed; run: claude mcp add --scope user ${SERVER} -- node ${server}`);
+  }
+}
+
+// 2. OpenCode agents
 const shell = (r) => ({ action: "shell", resource: r, effect: "allow" });
 const model = "deepseek/deepseek-flash#high";
 const ocDir = join(homedir(), ".config", "opencode");
@@ -117,60 +158,7 @@ editJson(ocConfig, (c) => {
   delete c.agents["deepseek-flash-ro"]; // the old read-only twin, no longer needed
 });
 
-// 2. Claude Code CLI, user scope
-// registered as "opencode" (tools opencode_run / opencode_result / opencode_cancel); "deepseek-flash" is the old name
-// Without a shell where there is a choice: a folder name with a quote, a dollar sign or a backtick in it would
-// otherwise be read by the shell. On Windows `claude` may be a .cmd, which only a shell starts; a path there can
-// hold no quote.
-const claudeCli = (args, stdio) =>
-  process.platform === "win32"
-    ? execSync(`claude ${args.map((a) => (/^[\w./:=@-]+$/.test(a) ? a : `"${a}"`)).join(" ")}`, { stdio })
-    : execFileSync("claude", args, { stdio });
-for (const name of ["deepseek-flash", "opencode"])
-  try {
-    claudeCli(["mcp", "remove", "--scope", "user", name], "ignore");
-  } catch {}
-try {
-  const envArgs = Object.entries(serverEnv).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
-  claudeCli(["mcp", "add", "--scope", "user", ...envArgs, "opencode", "--", node, server], "inherit");
-  ok("Claude Code: opencode registered (user scope)");
-} catch {
-  warn("Claude Code CLI not found or failed; run: claude mcp add --scope user opencode -- node " + server);
-}
-// The old name can also sit in local scope (one entry per project in ~/.claude.json), which
-// `claude mcp remove --scope user` never reaches, so the old tools kept showing in those folders.
-const claudeJson = join(homedir(), ".claude.json");
-if (existsSync(claudeJson)) {
-  let stale = [];
-  try {
-    const c = parseJsonc(readFileSync(claudeJson, "utf8"));
-    if (c.mcpServers?.["deepseek-flash"]) stale.push("(user)");
-    for (const [dir, p] of Object.entries(c.projects || {})) if (p?.mcpServers?.["deepseek-flash"]) stale.push(dir);
-  } catch {}
-  if (stale.length) {
-    editJson(claudeJson, (c) => {
-      delete c.mcpServers?.["deepseek-flash"];
-      for (const p of Object.values(c.projects || {})) delete p?.mcpServers?.["deepseek-flash"];
-    });
-    ok(`removed the old "deepseek-flash" entry from ${stale.length} place(s): ${stale.join(", ")}`);
-  }
-}
-
-// 3. Claude Desktop
-const desktop =
-  process.platform === "win32"
-    ? join(process.env.APPDATA || "", "Claude", "claude_desktop_config.json")
-    : process.platform === "darwin"
-      ? join(homedir(), "Library", "Application Support", "Claude", "claude_desktop_config.json")
-      : join(homedir(), ".config", "Claude", "claude_desktop_config.json");
-if (!existsSync(desktop) && existsSync(dirname(desktop))) writeFileSync(desktop, "{}\n");
-editJson(desktop, (c) => {
-  c.mcpServers ??= {};
-  delete c.mcpServers["deepseek-flash"];
-  c.mcpServers.opencode = { command: node, args: [server], env: serverEnv };
-});
-
-// Claude Code's own wait on a tool call; jobs return at once now, so this is only a safety net.
+// 3. Claude Code's own wait on a tool call; jobs return at once now, so this is only a safety net.
 const settings = join(homedir(), ".claude", "settings.json");
 if (!existsSync(settings)) (mkdirSync(dirname(settings), { recursive: true }), writeFileSync(settings, "{}\n"));
 editJson(settings, (c) => {
@@ -202,4 +190,5 @@ try {
 } catch {
   warn("OpenCode smoke test failed. Check the worker's DeepSeek sign-in.");
 }
+if (done.summary.length) console.log(`\n${done.summary.join("\n")}`);
 console.log("\nDone. Fully quit Claude Desktop (tray icon too) and reopen; start a new Claude Code session.");

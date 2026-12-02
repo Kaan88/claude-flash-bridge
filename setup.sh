@@ -1,15 +1,18 @@
 #!/usr/bin/env bash
-# One-step setup and update of the OpenCode bridge on macOS and Linux:
-#   curl -fsSL https://raw.githubusercontent.com/Kaan88/claude-flash-bridge/main/setup.sh | bash
+# One-step setup and update of Claude Workers (the bridge) on macOS and Linux:
+#   curl -fsSL https://raw.githubusercontent.com/Kaan88/claude-workers/main/setup.sh | bash
 # Installs only what is missing: Claude Code, OpenCode, the Codex CLI, Node.js (through Homebrew on macOS) and this bridge. A
 # bridge already installed is used where it is (the copy Claude is registered with, else
-# ~/.claude/mcp-servers/opencode-agent; a git clone is updated). Signs OpenCode in to DeepSeek if it has no key yet
+# ~/.claude/mcp-servers/workers; a git clone is updated). Signs OpenCode in to DeepSeek if it has no key yet
 # (the key is typed into OpenCode's own prompt and never passes through this script), then runs install.mjs.
-# Safe to run again. FLASH_BRIDGE_UPGRADE=1 also upgrades OpenCode to its latest release.
+# An installation from before 4.0.0 (in ~/.claude/mcp-servers/opencode-agent, registered as "opencode") is moved to
+# the new names by install.mjs: the bridge is installed into the new folder, and the old one is removed there
+# unless something still runs from it.
+# Safe to run again. WORKERS_UPGRADE=1 also upgrades OpenCode to its latest release.
 set -euo pipefail
 
-REPO="https://github.com/Kaan88/claude-flash-bridge"
-DIR="$HOME/.claude/mcp-servers/opencode-agent"
+REPO="https://github.com/Kaan88/claude-workers"
+DIR="$HOME/.claude/mcp-servers/workers"
 say() { printf '\033[36m==> %s\033[0m\n' "$*"; }
 warn() { printf '\033[33mWARN  %s\033[0m\n' "$*"; }
 have() { command -v "$1" >/dev/null 2>&1; }
@@ -44,7 +47,7 @@ npm_global() {
 }
 if ! have opencode; then
   say "Installing OpenCode"; npm_global @opencode/cli
-elif [ "${FLASH_BRIDGE_UPGRADE:-}" = "1" ]; then
+elif [ "${WORKERS_UPGRADE:-}" = "1" ]; then
   say "Upgrading OpenCode"; npm_global @opencode/cli@latest
 fi
 have opencode || { echo "OpenCode still not found after installing; open a new terminal and run this again." >&2; exit 1; }
@@ -58,19 +61,27 @@ fi
 have codex && say "Codex CLI $(codex --version) (sign it in once with: codex login)" || warn "Codex CLI not found; workers that run Codex stay unavailable until it is installed."
 
 # 4. The bridge itself: an installed copy is used as it is; only a missing one is installed.
-# A copy registered in Claude Code or Claude Desktop is found wherever it lives, not only in $DIR.
+# A copy registered in Claude Code or Claude Desktop is found wherever it lives, not only in $DIR: as "workers"
+# first, else under a name of before 4.0.0, unless that is the old install folder, whose place $DIR takes.
 registered="$(node - 2>/dev/null <<'EOF' || true
 const fs = require("fs"), os = require("os"), p = require("path");
 const desktop = process.platform === "win32" ? p.join(process.env.APPDATA || "", "Claude", "claude_desktop_config.json")
   : process.platform === "darwin" ? p.join(os.homedir(), "Library", "Application Support", "Claude", "claude_desktop_config.json")
   : p.join(os.homedir(), ".config", "Claude", "claude_desktop_config.json");
+const same = (a, b) => process.platform === "win32" ? p.resolve(a).toLowerCase() === p.resolve(b).toLowerCase() : p.resolve(a) === p.resolve(b);
+const before = p.join(os.homedir(), ".claude", "mcp-servers", "opencode-agent");
+const found = [];
 for (const f of [p.join(os.homedir(), ".claude.json"), desktop]) {
   try {
-    const m = JSON.parse(fs.readFileSync(f, "utf8")).mcpServers || {}, s = m.opencode || m["deepseek-flash"];
-    const server = ((s && s.args) || []).find((a) => /server\.mjs$/.test(a));
-    if (server && fs.existsSync(server)) { console.log(p.dirname(server)); break; }
+    const m = JSON.parse(fs.readFileSync(f, "utf8")).mcpServers || {};
+    for (const s of [m.workers, m.opencode, m["deepseek-flash"]]) {
+      const server = ((s && s.args) || []).find((a) => /server\.mjs$/.test(a));
+      if (server && fs.existsSync(server) && !same(p.dirname(server), before)) found.push([s === m.workers ? 0 : 1, p.dirname(server)]);
+    }
   } catch {}
 }
+found.sort((a, b) => a[0] - b[0]);
+if (found.length) console.log(found[0][1]);
 EOF
 )"
 [ -n "$registered" ] && DIR="$registered"
@@ -100,7 +111,7 @@ else
   tmp="$(mktemp -d)"
   curl -fsSL "$REPO/archive/refs/heads/main.tar.gz" | tar -xz -C "$tmp"
   mkdir -p "$DIR"
-  cp -R "$tmp"/claude-flash-bridge-main/. "$DIR"/
+  cp -R "$tmp"/claude-workers-main/. "$DIR"/
   rm -rf "$tmp"
 fi
 

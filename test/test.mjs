@@ -1254,6 +1254,11 @@ await test("an installation that was not migrated: list says so, run is refused,
   }
 });
 
+await test("the migration from the names of before 4.0.0 (test/migrate.mjs)", async () => {
+  const { stdout } = await promisify(execFile)(process.execPath, [join(here, "migrate.mjs")], { timeout: 120000 });
+  assert.match(stdout, /migration tests passed/);
+});
+
 await test("the coordination regressions (test/coordination.mjs)", async () => {
   const env = { ...process.env };
   for (const k of ["WORKERS_NO_MAIN", "WORKERS_STATE_DIR", "WORKERS_CLAUDE", "WORKERS_HOME"]) delete env[k];

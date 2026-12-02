@@ -1,18 +1,21 @@
-# One-step setup and update of the OpenCode bridge on Windows:
-#   irm https://raw.githubusercontent.com/Kaan88/claude-flash-bridge/main/setup.ps1 | iex
+# One-step setup and update of Claude Workers (the bridge) on Windows:
+#   irm https://raw.githubusercontent.com/Kaan88/claude-workers/main/setup.ps1 | iex
 # Installs only what is missing: Node.js, Git, Claude Code, OpenCode, the Codex CLI and this bridge. A bridge already installed
-# is used where it is (the copy Claude is registered with, else ~/.claude/mcp-servers/opencode-agent; a git clone
+# is used where it is (the copy Claude is registered with, else ~/.claude/mcp-servers/workers; a git clone
 # is updated). Signs OpenCode in to DeepSeek if it has no key yet (the key is typed into OpenCode's own prompt and
 # never passes through this script), then runs install.mjs.
+# An installation from before 4.0.0 (in ~/.claude/mcp-servers/opencode-agent, registered as "opencode") is moved to
+# the new names by install.mjs: the bridge is installed into the new folder, and the old one is removed there
+# unless something still runs from it.
 # Safe to run again: everything already present is left alone.
-# $env:FLASH_BRIDGE_UPGRADE = "1" also upgrades OpenCode to its latest release.
+# $env:WORKERS_UPGRADE = "1" also upgrades OpenCode to its latest release.
 
 # Continue, not Stop: Windows PowerShell 5.1 turns a native tool's stderr into a terminating error under Stop.
 # Failures are checked explicitly below; throw ends the script without closing the window (no exit under iex).
 $ErrorActionPreference = "Continue"
 [Net.ServicePointManager]::SecurityProtocol = [Net.ServicePointManager]::SecurityProtocol -bor [Net.SecurityProtocolType]::Tls12
-$Repo = "https://github.com/Kaan88/claude-flash-bridge"
-$Dir = Join-Path $HOME ".claude\mcp-servers\opencode-agent"
+$Repo = "https://github.com/Kaan88/claude-workers"
+$Dir = Join-Path $HOME ".claude\mcp-servers\workers"
 
 function Say($m) { Write-Host "==> $m" -ForegroundColor Cyan }
 function Warn($m) { Write-Host "WARN  $m" -ForegroundColor Yellow }
@@ -55,7 +58,7 @@ if (-not (Have opencode)) {
     Say "Installing OpenCode"
     npm install -g @opencode/cli | Out-Host
     Refresh-Path
-} elseif ($env:FLASH_BRIDGE_UPGRADE -eq "1") {
+} elseif ($env:WORKERS_UPGRADE -eq "1") {
     Say "Upgrading OpenCode"
     npm install -g @opencode/cli@latest | Out-Host
 }
@@ -74,19 +77,27 @@ if ((Have codex) -or (Test-Path $CodexExe)) {
 } else { Warn "Codex CLI not found; workers that run Codex stay unavailable until it is installed." }
 
 # 5. The bridge itself: an installed copy is used as it is; only a missing one is installed.
-# A copy registered in Claude Code or Claude Desktop is found wherever it lives, not only in $Dir.
+# A copy registered in Claude Code or Claude Desktop is found wherever it lives, not only in $Dir: as "workers"
+# first, else under a name of before 4.0.0, unless that is the old install folder, whose place $Dir takes.
 $findRegistered = @'
 const fs = require("fs"), os = require("os"), p = require("path");
 const desktop = process.platform === "win32" ? p.join(process.env.APPDATA || "", "Claude", "claude_desktop_config.json")
   : process.platform === "darwin" ? p.join(os.homedir(), "Library", "Application Support", "Claude", "claude_desktop_config.json")
   : p.join(os.homedir(), ".config", "Claude", "claude_desktop_config.json");
+const same = (a, b) => process.platform === "win32" ? p.resolve(a).toLowerCase() === p.resolve(b).toLowerCase() : p.resolve(a) === p.resolve(b);
+const before = p.join(os.homedir(), ".claude", "mcp-servers", "opencode-agent");
+const found = [];
 for (const f of [p.join(os.homedir(), ".claude.json"), desktop]) {
   try {
-    const m = JSON.parse(fs.readFileSync(f, "utf8")).mcpServers || {}, s = m.opencode || m["deepseek-flash"];
-    const server = ((s && s.args) || []).find((a) => /server\.mjs$/.test(a));
-    if (server && fs.existsSync(server)) { console.log(p.dirname(server)); break; }
+    const m = JSON.parse(fs.readFileSync(f, "utf8")).mcpServers || {};
+    for (const s of [m.workers, m.opencode, m["deepseek-flash"]]) {
+      const server = ((s && s.args) || []).find((a) => /server\.mjs$/.test(a));
+      if (server && fs.existsSync(server) && !same(p.dirname(server), before)) found.push([s === m.workers ? 0 : 1, p.dirname(server)]);
+    }
   } catch {}
 }
+found.sort((a, b) => a[0] - b[0]);
+if (found.length) console.log(found[0][1]);
 '@
 $registered = ($findRegistered | node - 2>$null | Select-Object -First 1)
 if ($registered) { $Dir = $registered.Trim() }
@@ -102,7 +113,7 @@ if (Test-Path (Join-Path $Dir "server.mjs")) {
         Say "Bridge found in $Dir (not a git clone); updating it to the latest version"
         $backup = "$Dir.old-$(Get-Date -Format yyyyMMdd-HHmmss)"
         Copy-Item $Dir $backup -Recurse -Force
-        $tmp = Join-Path ([IO.Path]::GetTempPath()) "flash-bridge-$PID"
+        $tmp = Join-Path ([IO.Path]::GetTempPath()) "claude-workers-$PID"
         Remove-Item $tmp -Recurse -Force -ErrorAction SilentlyContinue
         if (Have git) {
             git clone -q $Repo $tmp
@@ -126,13 +137,13 @@ if (Test-Path (Join-Path $Dir "server.mjs")) {
 } else {
     # no git, or a folder that holds other files but no bridge: add the bridge's files beside them
     Say "Installing the bridge into $Dir"
-    $zip = Join-Path $env:TEMP "claude-flash-bridge.zip"
-    $tmp = Join-Path $env:TEMP "claude-flash-bridge-unzip"
+    $zip = Join-Path $env:TEMP "claude-workers.zip"
+    $tmp = Join-Path $env:TEMP "claude-workers-unzip"
     Invoke-WebRequest "$Repo/archive/refs/heads/main.zip" -OutFile $zip -UseBasicParsing
     Remove-Item -Recurse -Force $tmp -ErrorAction SilentlyContinue
     Expand-Archive $zip $tmp
     New-Item -ItemType Directory -Force $Dir | Out-Null
-    Copy-Item -Recurse -Force (Join-Path $tmp "claude-flash-bridge-main\*") $Dir
+    Copy-Item -Recurse -Force (Join-Path $tmp "claude-workers-main\*") $Dir
     Remove-Item -Recurse -Force $tmp, $zip
 }
 
