@@ -9,7 +9,9 @@ import { promisify } from "node:util";
 const win = process.platform === "win32";
 const run = promisify(execFile);
 const sysEnv = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(path|systemroot|windir|temp|tmp|home|userprofile|psmodulepath)$/i.test(k)));
-const ps = win && join(process.env.SystemRoot, "System32/WindowsPowerShell/v1.0/powershell.exe");
+// A client may start the bridge with a cut-down environment: without SystemRoot this module would not even load.
+export const systemRoot = process.env.SystemRoot || process.env.windir || "C:\\Windows";
+const ps = win && join(systemRoot, "System32/WindowsPowerShell/v1.0/powershell.exe");
 const opts = { env: sysEnv, windowsHide: true, timeout: 8000 };
 // Cache a promise, but never its failure: one bad probe must not fail every later caller.
 export const memo = fn => { let p; return () => p ||= fn().catch(e => { p = null; throw e; }); };
@@ -106,7 +108,7 @@ export async function ownsPort(pid, port, peerPort) {
   if (!Number.isSafeInteger(pid) || !Number.isInteger(port) || port < 1 || port > 65535) return false;
   if (win) {
     // A busy machine's connection table passes execFile's default 1 MB.
-    const {stdout} = await run(join(process.env.SystemRoot,"System32/netstat.exe"), ["-ano","-p","tcp"],{...opts,maxBuffer:64*1024*1024});
+    const {stdout} = await run(join(systemRoot,"System32/netstat.exe"), ["-ano","-p","tcp"],{...opts,maxBuffer:64*1024*1024});
     return stdout.split("\n").some(l => {
       const [proto, local, peer,, owner] = l.trim().split(/\s+/);
       return proto === "TCP" && local === `127.0.0.1:${port}` &&

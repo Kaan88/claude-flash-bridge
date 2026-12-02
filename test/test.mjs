@@ -634,6 +634,8 @@ writeFileSync(
       flash: { runs: "opencode", agent: "deepseek-flash" },
       cx: { runs: "codex", model: "gpt-test", effort: "high", instructions: "Be brief.", description: "Codex worker." },
       cxro: { runs: "codex", readOnly: true },
+      early: { runs: "codex", model: "exit-early" },
+      garbage: { runs: "codex", model: "garbage" },
       cc: { runs: "claude", model: "sonnet" },
     },
   }),
@@ -689,6 +691,26 @@ await test("a Codex turn that fails is a failed job with the error and the sessi
   assert.match(r.text, /^status: failed \(codex exited 1\)/);
   assert.match(r.text, /errors: model said no/);
   assert.match(r.text, /resume: its process tree was killed/);
+});
+await test("a CLI that exits before it has read its prompt, or prints what is no event, fails its job and nothing else", async () => {
+  // larger than a pipe holds: the write is still going when the process is gone
+  const early = await cx.result(await cx.run({ prompt: "x".repeat(3e6), worker: "early" }));
+  assert.match(early.text, /^status: failed \(codex exited 1\)/);
+  const garbage = await cx.result(await cx.run({ prompt: "anything", worker: "garbage" }));
+  assert.match(garbage.text, /^status: failed \(empty reply\)/, garbage.text);
+  assert.match(garbage.text, /session: \(none\)/, "an id that is no text is no session");
+  const signin = await cx.result(await cx.run({ prompt: "FAKE:error", worker: "cx" }));
+  assert.match(signin.text, /^status: failed \(codex exited 1\)/);
+  assert.match(signin.text, /errors: Not signed in\. Run codex login\./, "Codex's own error is the job's error");
+  // a CLI that goes on printing while it is being stopped: what arrives after the log was closed is dropped
+  const chatty = await cx.run({ prompt: "FAKE:chatty", worker: "cx" });
+  await until("it to print", async () => /last tool shell/.test((await cx.call("opencode_result", { job: chatty, wait_seconds: 0 })).text));
+  assert.match((await cx.call("opencode_cancel", { job: chatty })).text, new RegExp(`^${chatty} stopped`));
+  await sleep(300);
+  // the server is still there, and so are lines that are JSON but no request
+  for (const line of ["null", "[]", "5", '"text"', '{"jsonrpc":"2.0","id":4711}', "{ not json"]) cx.child.stdin.write(line + "\n");
+  assert.deepEqual((await cx.rpc("ping", {})).result, {});
+  assert.match((await cx.result(await cx.run({ prompt: "after all that", worker: "cx" }))).text, /^CODEX PONG/);
 });
 cx.stop();
 

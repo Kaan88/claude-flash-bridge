@@ -1300,8 +1300,13 @@ function clampMs(seconds, fallback, max) {
 function killPidTree(pid) {
   if (!pid) return;
   if (process.platform === "win32") {
-    spawn(join(process.env.SystemRoot,"System32","taskkill.exe"), ["/PID", String(pid), "/T", "/F"],
-      { windowsHide: true, stdio: "ignore", env:{SystemRoot:process.env.SystemRoot} });
+    // a client may start the server without SystemRoot; a taskkill that can't start must not take the server down
+    const sys = process.env.SystemRoot || process.env.windir || "C:\\Windows";
+    try {
+      spawn(join(sys, "System32", "taskkill.exe"), ["/PID", String(pid), "/T", "/F"], { windowsHide: true, stdio: "ignore", env: { SystemRoot: sys } }).on("error", () => {});
+    } catch {
+      // nothing more to try
+    }
   } else {
     try {
       process.kill(-pid, "SIGKILL"); // the child is spawned detached, so it leads its own group
@@ -1316,7 +1321,10 @@ function killPidTree(pid) {
 }
 
 const stripAnsi = (s) => s.replace(/\u001b\[[0-9;?]*[ -/]*[@-~]/g, "");
-const clean = (s) => s.replace(/§\d+§ ?/g, "").trim();
+const clean = (s) => String(s ?? "").replace(/§\d+§ ?/g, "").trim();
+// A CLI's events are read as they come, and a field that is not what it should be (another version, a cut line)
+// must never reach code that would throw on it: text is a string or nothing.
+const str = (v) => (typeof v === "string" ? v : "");
 
 // Keeps the head and the tail of a long text; the full text stays in the job's files.
 function cap(text, max, where) {
@@ -1489,12 +1497,12 @@ async function stopSession(session, mode) {
 // Reads one OpenCode JSON event into the job's running summary.
 function absorb(job, acc, ev) {
   const s = job.state;
-  if (ev.sessionID && !s.session) s.session = ev.sessionID;
-  const part = ev.part || {};
-  if (ev.type === "text" && part.text) acc.texts.push(part.text);
+  if (str(ev.sessionID) && !s.session) s.session = ev.sessionID;
+  const part = ev.part && typeof ev.part === "object" ? ev.part : {};
+  if (ev.type === "text" && str(part.text)) acc.texts.push(part.text);
   if (ev.type === "step_finish") {
     if (typeof part.cost === "number") acc.cost += part.cost;
-    acc.reasoning += part.tokens?.reasoning || 0;
+    acc.reasoning += Number(part.tokens?.reasoning) || 0;
   }
   // a provider that can't be reached shows up as retries, not errors: keep the latest so it's visible
   if (ev.type === "retry") s.retry = `attempt ${ev.attempt}: ${String(ev.error?.message || "").slice(0, 160)}`;
@@ -1505,7 +1513,7 @@ function absorb(job, acc, ev) {
   if (ev.type === "step_finish") acc.stepOpen = false;
   const bg = backgroundUpdate(ev, acc.background);
   if (bg !== undefined) acc.background = bg;
-  const tool = part.tool || (ev.type === "tool_use" ? ev.tool : "");
+  const tool = str(part.tool) || (ev.type === "tool_use" ? str(ev.tool) : "");
   if (tool) {
     s.lastTool = tool;
     const input = part.state?.input || part.input || {};
@@ -1566,12 +1574,13 @@ function finish(job, status, reply, ok = false) {
 // Reads one Claude Code stream-json event into the job's running summary.
 function absorbClaude(job, acc, ev) {
   const s = job.state;
-  if (ev.session_id && !s.session) s.session = ev.session_id;
+  if (str(ev.session_id) && !s.session) s.session = ev.session_id;
   if (ev.type === "assistant")
-    for (const c of ev.message?.content || []) {
-      if (c.type === "text" && c.text) acc.texts.push(c.text);
+    for (const c of Array.isArray(ev.message?.content) ? ev.message.content : []) {
+      if (!c || typeof c !== "object") continue;
+      if (c.type === "text" && str(c.text)) acc.texts.push(c.text);
       if (c.type === "tool_use") {
-        s.lastTool = c.name;
+        s.lastTool = String(c.name);
         acc.tools++;
         if (c.id) acc.flights.set(c.id, { label: toolLabel(c.name, c.input), since: Date.now() });
         const file = c.input?.file_path || c.input?.notebook_path;
@@ -1579,7 +1588,7 @@ function absorbClaude(job, acc, ev) {
       }
     }
   // a tool call ends with its result, which comes back as a user message
-  if (ev.type === "user" && Array.isArray(ev.message?.content)) for (const c of ev.message.content) if (c.type === "tool_result") acc.flights.delete(c.tool_use_id);
+  if (ev.type === "user" && Array.isArray(ev.message?.content)) for (const c of ev.message.content) if (c?.type === "tool_result") acc.flights.delete(c.tool_use_id);
   if (ev.type === "result") acc.flights.clear();
   const bg = backgroundUpdate(ev, acc.background);
   if (bg !== undefined) acc.background = bg;
@@ -1587,8 +1596,8 @@ function absorbClaude(job, acc, ev) {
   else if (ev.type === "assistant") s.retry = "";
   if (ev.type === "result") {
     if (typeof ev.result === "string") acc.final = ev.result;
-    acc.cost += ev.total_cost_usd || 0;
-    if (ev.is_error) acc.errors.push(String(ev.result || ev.subtype || "error").slice(0, 1000));
+    acc.cost += Number(ev.total_cost_usd) || 0;
+    if (ev.is_error) acc.errors.push(String(str(ev.result) || str(ev.subtype) || "error").slice(0, 1000));
   }
 }
 
@@ -1598,23 +1607,23 @@ function absorbClaude(job, acc, ev) {
 // (a config key Codex ignores), not a failure. Generated images are not in the stream: see codexImages.
 export function absorbCodex(job, acc, ev) {
   const s = job.state;
-  if (ev.type === "thread.started" && ev.thread_id && !s.session) s.session = ev.thread_id;
+  if (ev.type === "thread.started" && str(ev.thread_id) && !s.session) s.session = ev.thread_id;
   const item = ev.item && typeof ev.item === "object" ? ev.item : null;
   if (item && (ev.type === "item.started" || ev.type === "item.completed")) {
     const ended = ev.type === "item.completed";
     const call =
       item.type === "command_execution" ? ["shell", { command: codexCommand(item.command) }]
-      : item.type === "mcp_tool_call" ? [`${item.server || "mcp"}.${item.tool || "tool"}`, {}]
+      : item.type === "mcp_tool_call" ? [`${str(item.server) || "mcp"}.${str(item.tool) || "tool"}`, {}]
       : item.type === "web_search" ? ["web_search", { description: item.query }]
-      : item.type === "file_change" ? ["apply_patch", { path: item.changes?.[0]?.path }]
+      : item.type === "file_change" ? ["apply_patch", { path: Array.isArray(item.changes) ? item.changes[0]?.path : undefined }]
       : null;
-    if (item.type === "agent_message" && ended && item.text) {
+    if (item.type === "agent_message" && ended && str(item.text)) {
       acc.texts.push(item.text);
       acc.final = item.text;
       s.retry = "";
     }
     if (call) {
-      const key = item.id || `${call[0]}#${acc.tools}`;
+      const key = str(item.id) || `${call[0]}#${acc.tools}`;
       s.lastTool = call[0];
       if (ended) {
         acc.flights.delete(key);
@@ -1627,8 +1636,8 @@ export function absorbCodex(job, acc, ev) {
   if (ev.type === "turn.started") acc.final = undefined;
   if (ev.type === "turn.completed") {
     acc.flights.clear();
-    acc.tokens = (acc.tokens || 0) + (ev.usage?.input_tokens || 0) + (ev.usage?.output_tokens || 0);
-    acc.reasoning += ev.usage?.reasoning_output_tokens || 0;
+    acc.tokens = (acc.tokens || 0) + (Number(ev.usage?.input_tokens) || 0) + (Number(ev.usage?.output_tokens) || 0);
+    acc.reasoning += Number(ev.usage?.reasoning_output_tokens) || 0;
   }
   // a stream that dropped is retried by Codex itself and reported as an error event; a turn that failed is final
   if (ev.type === "error") s.retry = String(ev.message || "").slice(0, 160);
@@ -1760,11 +1769,19 @@ function runClient(job, { prompt, directory, files = [], allow_edits = false, ag
       };
       args = ocArgs(session, files);
     }
+    const cli = codex ? "codex" : kind === "claude" ? "claude" : "opencode";
     const stdinFor = (text) => (allow_edits ? text : `${codex ? CODEX_READ_ONLY_NOTE : READ_ONLY_NOTE}\n\n${text}`);
     const take = codex ? absorbCodex : claude ? absorbClaude : absorb;
 
     const acc = { texts: [], errors: [], cost: 0, reasoning: 0, stderr: "", tools: 0, peakIdle: 0, stepOpen: false, flights: new Map(), background: null };
+    // the log is a record only: a state folder that is gone or full must not take the server down with it
+    try {
+      mkdirSync(STATE_DIR, { recursive: true });
+    } catch {
+      // the job runs without a log
+    }
     const log = createWriteStream(s.log);
+    log.on("error", () => {});
     let child;
     const cwd = directory && existsSync(directory) ? directory : process.cwd();
     let personal;
@@ -1901,7 +1918,7 @@ function runClient(job, { prompt, directory, files = [], allow_edits = false, ag
     const resume = async () => {
       s.resumed = (s.resumed || 0) + 1;
       s.note = `OpenCode's service dropped this job's connection ${s.resumed === 1 ? "once" : `${s.resumed} times`}; it went on in the same session each time`;
-      log.write(`${JSON.stringify({ type: "bridge", note: "connection to the service lost; resuming the session", errors: acc.errors.slice(-2) })}\n`);
+      if (!log.writableEnded) log.write(`${JSON.stringify({ type: "bridge", note: "connection to the service lost; resuming the session", errors: acc.errors.slice(-2) })}\n`);
       acc.errors.length = 0;
       acc.texts.length = 0;
       acc.flights.clear();
@@ -1941,7 +1958,8 @@ function runClient(job, { prompt, directory, files = [], allow_edits = false, ag
     const wire = (child, text) => {
     let pending = "";
     child.stdout.on("data", (d) => {
-      log.write(d);
+      // a process being stopped may still print: nothing is written to a log that is closed
+      if (!log.writableEnded) log.write(d);
       mark();
       pending += d;
       const lines = pending.split(/\r?\n/);
@@ -1964,10 +1982,21 @@ function runClient(job, { prompt, directory, files = [], allow_edits = false, ag
     });
     child.on("error", (e) => {
       acc.errors.push(`spawn failed: ${e.message}`);
-      end("failed", "could not start opencode");
+      end("failed", `could not start ${cli} (${exe})`);
     });
     child.on("close", (code) => {
       if (ended) return;
+      try {
+        closed(code);
+      } catch (e) {
+        // nothing a CLI printed may end the server: the job fails, with what was read, and the log has the rest
+        acc.errors.push(`could not read the reply: ${e.message}`);
+        const why = `${cli} exited ${code}; its output could not be read`;
+        if (!ended) return void end("failed", why);
+        resolve(finish(job, "failed", `status: failed (${why})\nsession: ${s.session || "(none)"}\nlog: ${s.log}`));
+      }
+    });
+    const closed = (code) => {
       if (pending.trim().startsWith("{")) {
         try {
           take(job, acc, JSON.parse(pending));
@@ -1976,10 +2005,12 @@ function runClient(job, { prompt, directory, files = [], allow_edits = false, ag
         }
       }
       const text = clean(acc.final ?? acc.texts.join("\n\n"));
+      // Codex reports what stopped it (no sign-in, an unknown model) as an `error` event and exits
+      if (codex && code !== 0 && !acc.errors.length && s.retry) acc.errors.push(s.retry);
       const ok = code === 0 && !!text && !acc.errors.length;
       const left = s.timeoutMs - (Date.now() - s.running);
       if (!ok && !claude && s.session && (s.resumed || 0) < RESUMES && left > RESUME_WAIT_MS + 30000 && serviceDropped([...acc.errors, acc.stderr])) return void resume();
-      if (!ok) return end("failed", code === 0 ? (text ? "the agent reported errors" : "empty reply") : `${codex ? "codex" : kind === "claude" ? "claude" : "opencode"} exited ${code}`);
+      if (!ok) return end("failed", code === 0 ? (text ? "the agent reported errors" : "empty reply") : `${cli} exited ${code}`);
       // Codex's image tool reports nothing in its events: the files it saved for this session during this job
       const images = codex ? codexImages(s.session, s.running - 2000) : [];
       if (images.length) s.images = images;
@@ -1999,8 +2030,16 @@ function runClient(job, { prompt, directory, files = [], allow_edits = false, ag
         (s.resumed ? `\nnote: ${s.note}` : "") + (s.profileNote ? `\nworker service: ${s.profileNote}` : "");
       // the cap keeps the footer: cut the body, then append it
       resolve(finish(job, "done", cap(text, MAX_REPLY - footer.length, s.log) + footer, true));
-    });
-    child.stdin.end(text);
+    };
+    // a CLI that exits before it has read its prompt (a bad option, no sign-in) closes the pipe under the write:
+    // without a listener that error would end this server and every job it runs. The exit itself is reported.
+    child.stdin.on("error", () => {});
+    try {
+      child.stdin.end(text);
+    } catch (e) {
+      acc.errors.push(`could not send the prompt: ${e.message}`);
+      end("failed", "could not send the prompt");
+    }
     };
     wire(child, stdinFor(prompt));
   });
@@ -2237,7 +2276,15 @@ const SERVER_INSTRUCTIONS =
   "While it comes back with jobs still running, call it again right away, with no status message in between. Never wait any other way: " +
   "no sleep, Monitor, ScheduleWakeup, cron, background shell loop or subagent, and do not end the turn while a job you need is running.";
 
-const send = (msg) => process.stdout.write(JSON.stringify(msg) + "\n");
+// A client that is gone (its pipe closed) must not end the server by an exception: the write fails, and stdin's
+// end, or the error on stdout, starts the shutdown that stops the jobs.
+const send = (msg) => {
+  try {
+    process.stdout.write(JSON.stringify(msg) + "\n");
+  } catch {
+    // the client is gone
+  }
+};
 
 // What this client offers, kept for opencode_list and in clients.jsonl: whether a client can take a long job as an
 // MCP task (the io.modelcontextprotocol/tasks extension) is known only from what it sends.
@@ -2308,7 +2355,12 @@ function noteClient(method, params) {
 }
 
 async function handle(msg) {
-  const { id, method, params } = msg;
+  // a line that is JSON but no request (null, a number, a batch) is not answered: the protocol has none here
+  if (!msg || typeof msg !== "object" || Array.isArray(msg)) return;
+  const { id, method } = msg;
+  const params = msg.params && typeof msg.params === "object" ? msg.params : undefined;
+  // a reply of the client to something this server never asked
+  if (typeof method !== "string") return;
   noteClient(method, params);
   // a request of the newer protocol says so itself; its results carry resultType
   const modern = TASKS_ON && params?._meta?.[PV] !== undefined;
@@ -2374,7 +2426,7 @@ async function handle(msg) {
   }
   if (method === "tools/call") {
     const reply = (text, isError = false) => out({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], isError } });
-    const a = params?.arguments || {};
+    const a = params?.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments) ? params.arguments : {};
     if (params?.name === "opencode_run") {
       if (!a.prompt) return reply("prompt is required", true);
       if (!ALLOW_ANY) {
@@ -2490,7 +2542,19 @@ async function shutdown() {
 // OPENCODE_BRIDGE_NO_MAIN=1 (the tests) loads this file for its functions without serving stdin.
 if (process.env.OPENCODE_BRIDGE_NO_MAIN !== "1") {
   process.stdin.on("end", shutdown);
-  process.on("SIGTERM", shutdown);
+  // a terminal that closes, Ctrl+C: stop the jobs as when the client closes, instead of leaving their processes behind
+  for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(sig, shutdown);
+  process.stdout.on("error", shutdown);
+  // One job's mishap must not end the server, which would lose every other job it runs: say what happened on
+  // stderr (the client's log) and go on.
+  for (const what of ["uncaughtException", "unhandledRejection"])
+    process.on(what, (e) => {
+      try {
+        process.stderr.write(`opencode-agent: ${what}, still serving: ${e?.stack || e}\n`);
+      } catch {
+        // nowhere to say it
+      }
+    });
 
   setTimeout(pruneFiles, 5000).unref();
   // the worker list is the tool's description: tell the client when the user changes it
@@ -2501,10 +2565,19 @@ if (process.env.OPENCODE_BRIDGE_NO_MAIN !== "1") {
 
   createInterface({ input: process.stdin }).on("line", (line) => {
     if (!line.trim()) return;
+    let msg;
     try {
-      handle(JSON.parse(line));
+      msg = JSON.parse(line);
     } catch (e) {
       process.stderr.write(`bad message: ${e.message}\n`);
+      return;
     }
+    // A request that fails inside the server is answered with an error: a client left without an answer waits
+    // out its own time limit, and an unhandled rejection would end the server.
+    handle(msg).catch((e) => {
+      process.stderr.write(`request failed: ${e?.stack || e}\n`);
+      if (msg && typeof msg === "object" && msg.id !== undefined && typeof msg.method === "string")
+        send({ jsonrpc: "2.0", id: msg.id, error: { code: -32603, message: `internal error: ${String(e?.message || e).slice(0, 200)}` } });
+    });
   });
 }

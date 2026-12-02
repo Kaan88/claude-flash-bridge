@@ -33,13 +33,70 @@ if (/^opencode(\.exe)?$/i.test(basename(process.execPath))) {
 // The same trick for the Codex CLI: a copy of Node named codex(.exe) answers `codex exec [resume <id>] - --json …`.
 //   FAKE:image   also "generates" an image: a file under CODEX_HOME/generated_images/<session>/
 //   FAKE:fail    the turn fails and the process exits 1
+//   FAKE:chatty  prints events without end, until it is killed
+//   FAKE:error   Codex's own `error` event (no sign-in) and exit 1, with no failed turn
+//   FAKE:nest    starts the bridge under itself, as an MCP entry of Codex's config would (with the few variables
+//                Codex hands an MCP server), asks it to run a job and gives that answer as its reply
+// and, told by the model's name since the prompt is not read then:
+//   -m exit-early   exits at once, before it has read its prompt
+//   -m garbage      prints events whose fields are not what they should be, and lines that are no events
 if (/^codex(\.exe)?$/i.test(basename(process.execPath))) {
   const out = (o) => process.stdout.write(JSON.stringify(o) + "\n");
   const argv = [basename(process.argv[1] || ""), ...process.argv.slice(2)];
+  if (argv.includes("exit-early")) process.exit(1);
   let prompt = "";
   for await (const d of process.stdin) prompt += d;
   const id = argv[1] === "resume" ? argv[2] : randomUUID();
-  appendFileSync(join(process.env.FAKE_DIR, "codex.log"), JSON.stringify({ argv, prompt, cwd: process.cwd(), claude: Object.keys(process.env).filter((k) => /^CLAUDE/i.test(k)) }) + "\n");
+  const secrets = Object.keys(process.env).filter((k) => /^(CLAUDE|ANTHROPIC_|BRIDGE_PROVIDER_)/i.test(k));
+  appendFileSync(join(process.env.FAKE_DIR, "codex.log"), JSON.stringify({ argv, prompt: prompt.slice(0, 2000), cwd: process.cwd(), claude: secrets, mark: process.env.OPENCODE_BRIDGE_WORKER || "" }) + "\n");
+  if (argv.includes("garbage")) {
+    process.stdout.write('{"type":"thread.started","thread_id":{"not":"an id"}}\n{not json at all\n\u0000\u0001binary\n');
+    out({ type: "item.completed", item: { id: 7, type: "agent_message", text: { nested: "object" } } });
+    out({ type: "item.started", item: { id: null, type: "mcp_tool_call", server: {}, tool: [] } });
+    out({ type: "item.completed", item: { type: "file_change", changes: "none" } });
+    out({ type: "item.completed", item: "a string" });
+    out({ type: "turn.completed", usage: "plenty" });
+    await new Promise((r) => process.stdout.write("", r));
+    process.exit(0);
+  }
+  if (prompt.includes("FAKE:chatty")) {
+    // never stops printing, also not while it is being killed
+    out({ type: "thread.started", thread_id: id });
+    for (let n = 0; ; n++) {
+      out({ type: "item.completed", item: { id: `item_${n}`, type: "command_execution", command: "echo " + "x".repeat(2000), exit_code: 0 } });
+      if (n % 20 === 0) await new Promise((r) => setImmediate(r));
+    }
+  }
+  if (prompt.includes("FAKE:error")) {
+    out({ type: "error", message: "Not signed in. Run codex login." });
+    await new Promise((r) => process.stdout.write("", r));
+    process.exit(1);
+  }
+  if (prompt.includes("FAKE:nest")) {
+    const { spawn } = await import("node:child_process");
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|TMPDIR|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|OPENCODE_STATE_DIR|BRIDGE_WORKERS_FILE|BRIDGE_JOB_HOME|OPENCODE_CONFIG_DIR)$/i.test(k)));
+    const srv = spawn(process.env.FAKE_REAL_NODE, [process.env.FAKE_SERVER], { env, stdio: ["pipe", "pipe", "ignore"] });
+    const answer = await new Promise((done) => {
+      let buf = "";
+      srv.stdout.on("data", (d) => {
+        buf += d;
+        for (const line of buf.split("\n").slice(0, -1)) {
+          const m = JSON.parse(line);
+          if (m.id === 2) done(m.result?.content?.[0]?.text || JSON.stringify(m));
+        }
+        buf = buf.slice(buf.lastIndexOf("\n") + 1);
+      });
+      srv.on("close", () => done("the nested server closed"));
+      srv.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "codex", version: "0" } } }) + "\n");
+      srv.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "opencode_run", arguments: { prompt: "FAKE:quick" } } }) + "\n");
+    });
+    srv.stdin.end();
+    out({ type: "thread.started", thread_id: id });
+    out({ type: "item.completed", item: { id: "item_1", type: "agent_message", text: `NESTED SAID: ${answer}` } });
+    out({ type: "turn.completed", usage: {} });
+    await new Promise((r) => process.stdout.write("", r));
+    process.exit(0);
+  }
   out({ type: "thread.started", thread_id: id });
   out({ type: "item.completed", item: { id: "item_0", type: "error", message: "Codex is ignoring 1 unrecognized configuration setting." } });
   out({ type: "turn.started" });

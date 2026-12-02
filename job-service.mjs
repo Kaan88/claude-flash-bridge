@@ -11,7 +11,7 @@ import { basename, delimiter, dirname, isAbsolute, join, relative, resolve, sep 
 import { promisify } from "node:util";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { birth, independentNode, legacyBridge, legacyWorker, matches, memo, ownsPort } from "./process-identity.mjs";
+import { birth, independentNode, legacyBridge, legacyWorker, matches, memo, ownsPort, systemRoot } from "./process-identity.mjs";
 
 export function findOpencode() {
   if (process.env.OPENCODE_EXE) return process.env.OPENCODE_EXE;
@@ -308,8 +308,8 @@ async function ended(child, tree=false) {
   const gone=new Promise(ok=>child.once("exit",()=>ok(true)));
   // A hung server may have tool processes below it.
   if (tree && process.platform==="win32")
-    spawn(join(process.env.SystemRoot,"System32","taskkill.exe"),["/PID",String(child.pid),"/T","/F"],
-      {windowsHide:true,stdio:"ignore",env:{SystemRoot:process.env.SystemRoot}}).on("error",()=>child.kill());
+    spawn(join(systemRoot,"System32","taskkill.exe"),["/PID",String(child.pid),"/T","/F"],
+      {windowsHide:true,stdio:"ignore",env:{SystemRoot:systemRoot}}).on("error",()=>child.kill());
   else child.kill("SIGKILL");
   return Promise.race([gone,delay(5000,false)]);
 }
