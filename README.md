@@ -355,7 +355,7 @@ Each session runs its own copy of the server. After changing `server.mjs`: in a 
 | `CODEX_EXE` | found on PATH or in Codex's install folder | Codex CLI for workers that run Codex |
 | `OPENCODE_CODEX` | on | `0` switches off the workers that run Codex |
 | `CODEX_HOME` | `~/.codex` | Codex's own folder; the bridge reads only the images a job generated from it |
-| `OPENCODE_MAX_REPLY_CHARS` | 20000 | cap on any reply |
+| `OPENCODE_MAX_REPLY_CHARS` | 20000 | cap on any reply (at least 2000) |
 | `OPENCODE_INCLUDE_FREE` | off | `1` lists OpenCode's own free models too |
 | `OPENCODE_KEEP_OLD_MODELS` | off | `1` lists older versions of each model line too |
 | `OPENCODE_MODEL_EXCLUDE` | none | regex on `provider/id`: those models are left out of the tool description **and refused** when a job asks for them (by name, by alias or through an agent's own model), e.g. `deepseek-v4-pro` or `-(flex|ultrafast)$`. Fixed at start; for a switch you can flip while sessions run, use the blocklist file below |
@@ -368,6 +368,8 @@ Each session runs its own copy of the server. After changing `server.mjs`: in a 
 | `OPENCODE_TASKS` | off | `1`: jobs run as MCP background tasks where the client offers them (see "Jobs as background tasks") |
 | `OPENCODE_RESUMES` | 2 | how often a job whose connection OpenCode's service dropped is carried on in its session; 0 switches it off |
 | `OPENCODE_ALLOW_ANY` | off | `1`: no worker list; any OpenCode agent or model can be asked for with `agent` and `model`, as before 3.0 |
+
+A number that is no number (a typo) falls back to the default.
 
 ## Tests
 

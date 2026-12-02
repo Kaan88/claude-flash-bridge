@@ -147,6 +147,18 @@ await test("a queued job's line gives its place among those waiting for the same
   assert.match(bridge.listLine(run, [], 13000), /running 12s · last tool shell · last output 4s ago · in flight: shell "x" for 9s · session ses_1$/);
 });
 
+await test("a setting that is no number falls back to its default instead of becoming NaN", () => {
+  const env = { A: "abc", B: "", C: "0", D: "7", E: "-3", F: "Infinity" };
+  assert.equal(bridge.envNumber("A", 10, 1, env), 10, "a typo would otherwise queue every job for ever");
+  assert.equal(bridge.envNumber("B", 10, 1, env), 10);
+  assert.equal(bridge.envNumber("missing", 10, 1, env), 10);
+  assert.equal(bridge.envNumber("C", 10, 0, env), 0, "0 is a value where 0 is allowed");
+  assert.equal(bridge.envNumber("C", 10, 1, env), 10);
+  assert.equal(bridge.envNumber("D", 10, 1, env), 7);
+  assert.equal(bridge.envNumber("E", 10, 0, env), 10);
+  assert.equal(bridge.envNumber("F", 10, 0, env), 10);
+});
+
 // ---------- part 2: the server over MCP stdio, against the fake opencode ----------
 
 const fakeDir = join(root, "fake");

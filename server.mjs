@@ -252,18 +252,27 @@ function claudeEnv(cwd) {
 const READONLY_AGENT = process.env.OPENCODE_READONLY_AGENT || `${DEFAULT_AGENT}-ro`;
 const MODEL = process.env.OPENCODE_MODEL || "deepseek/deepseek-flash";
 const MIN = 60 * 1000;
+// A setting that is no number (a typo in the server's registration) falls back to its default. As NaN it would do
+// worse than be ignored: no job would ever get a place, or every job would time out the moment it started.
+export function envNumber(name, fallback, min = 0, env = process.env) {
+  const raw = env[name];
+  if (raw === undefined || raw === "") return fallback;
+  const n = Number(raw);
+  return Number.isFinite(n) && n >= min ? n : fallback;
+}
 // Wall-clock backstop per job, and the longer a job may go without a single event from OpenCode.
 // A full build or test run inside one tool call can be silent for many minutes, so the idle limit is generous.
-const TIMEOUT_MS = Number(process.env.OPENCODE_TIMEOUT_MS || 60 * MIN);
-const IDLE_MS = Number(process.env.OPENCODE_IDLE_MS || 20 * MIN);
+const TIMEOUT_MS = envNumber("OPENCODE_TIMEOUT_MS", 60 * MIN, 1);
+const IDLE_MS = envNumber("OPENCODE_IDLE_MS", 20 * MIN, 1);
 // While a tool call is in flight (a shell running a build), or a background command the worker started is still
 // running after its turn ended, silence is expected, so a longer idle limit applies.
-const TOOL_IDLE_MS = Number(process.env.OPENCODE_TOOL_IDLE_SECONDS || 45 * 60) * 1000;
+const TOOL_IDLE_MS = envNumber("OPENCODE_TOOL_IDLE_SECONDS", 45 * 60, 1) * 1000;
 // OpenCode's event stream reports a tool call only when it ends: a silent job is asked this often what it is doing.
-const PROBE_MS = Math.max(250, Number(process.env.OPENCODE_PROBE_MS || 30000));
+const PROBE_MS = Math.max(250, envNumber("OPENCODE_PROBE_MS", 30000));
 const MAX_TIMEOUT_MS = 4 * 60 * MIN;
-const MAX_CONCURRENT = Math.max(1, Number(process.env.OPENCODE_MAX_CONCURRENT || 10));
-const MAX_REPLY = Number(process.env.OPENCODE_MAX_REPLY_CHARS || 20000);
+const MAX_CONCURRENT = Math.max(1, Math.floor(envNumber("OPENCODE_MAX_CONCURRENT", 10, 1)));
+// a reply keeps its head, its tail and the footer: below this there is no room for them
+const MAX_REPLY = Math.max(2000, envNumber("OPENCODE_MAX_REPLY_CHARS", 20000, 1));
 const LAST_TEXT = 2000;
 const KEEP_MS = 24 * 60 * MIN;
 // The state folder holds what jobs were asked and what they answered. Where the temp folder is one for all users
@@ -330,13 +339,13 @@ let clientName = "";
 export function waitLimit({ env = WAIT_ENV } = {}) {
   return Number.isFinite(env) && env > 0 ? env : 50;
 }
-const PROGRESS_MS = Math.max(250, Number(process.env.OPENCODE_PROGRESS_MS || 20000));
+const PROGRESS_MS = Math.max(250, envNumber("OPENCODE_PROGRESS_MS", 20000));
 
 // ---- job slots, shared by every server instance on this machine ----
 // OPENCODE_MAX_CONCURRENT jobs run at once machine-wide (all Claude sessions together), and at most
 // OPENCODE_LOCAL_CONCURRENT at once on any one local model, which a local server mostly runs one request at a time.
 // A slot is a file created exclusively in <state>/slots; a slot whose owner process has exited is free again.
-const LOCAL_CONCURRENT = Math.max(1, Number(process.env.OPENCODE_LOCAL_CONCURRENT || 6));
+const LOCAL_CONCURRENT = Math.max(1, Math.floor(envNumber("OPENCODE_LOCAL_CONCURRENT", 6, 1)));
 const SLOT_DIR = join(STATE_DIR, "slots");
 mkdirSync(SLOT_DIR, { recursive: true });
 const held = new Map(); // slot path -> the job it is held for
@@ -1514,8 +1523,8 @@ async function sessionMessages(session, mode) {
 // OpenCode's service went away under a job (it restarted, or another OpenCode version took it over): the `run`
 // client reports a transport error and exits. The session and what it did are intact, so the job can go on in it.
 export const serviceDropped = (errors) => errors.some((e) => /Transport: |ECONNRESET|ECONNREFUSED|socket connection was closed|Background service/i.test(e));
-const RESUMES = Math.max(0, Number(process.env.OPENCODE_RESUMES ?? 2));
-const RESUME_WAIT_MS = Math.max(0, Number(process.env.OPENCODE_RESUME_WAIT_MS ?? 5000));
+const RESUMES = envNumber("OPENCODE_RESUMES", 2);
+const RESUME_WAIT_MS = envNumber("OPENCODE_RESUME_WAIT_MS", 5000);
 const RESUME_PROMPT =
   "The connection to OpenCode's service was lost while you were working on this task, and it is back now. " +
   "A command that was running at that moment did not finish: check what it left behind before relying on it. " +
@@ -2359,7 +2368,7 @@ const VERSION = "3.8.0";
 const TASKS_ON = process.env.OPENCODE_TASKS === "1";
 const MODERN = "2026-07-28";
 const PV = "io.modelcontextprotocol/protocolVersion";
-const TASK_POLL_MS = Math.max(250, Number(process.env.OPENCODE_TASK_POLL_MS || 5000));
+const TASK_POLL_MS = Math.max(250, envNumber("OPENCODE_TASK_POLL_MS", 5000));
 const offersTasks = (params) => !!params?._meta?.["io.modelcontextprotocol/clientCapabilities"]?.extensions?.[TASKS_EXT];
 const TASK_INSTRUCTIONS =
   "`opencode_run` hands a task to one of the user's workers (listed in its `worker` parameter; nothing else can be run). " +
@@ -2369,7 +2378,7 @@ const TASK_INSTRUCTIONS =
 // The run tool's opening, which says how to wait, reworded for a client that takes the job as a task.
 // What a look at a running task job ends with, and how soon a second look gets only that.
 const TASK_WAIT = "Its reply is delivered to you when it ends. Do not look again: carry on with other work, or end the turn if nothing else is left.";
-const LOOK_AGAIN_MS = Math.max(0, Number(process.env.OPENCODE_LOOK_AGAIN_MS || 60000));
+const LOOK_AGAIN_MS = envNumber("OPENCODE_LOOK_AGAIN_MS", 60000);
 const looked = new Map();
 const taskDescription = (d) =>
   d.replace(/^.*? as `jobs`. /s, () => "Hands a task to a worker (another model working on its own) as a background task: the call returns at once, and the job's reply, with its session id, is delivered to you when the job ends. Do not call `opencode_result` to wait for it. ");
@@ -2579,7 +2588,7 @@ ${TASK_WAIT}` : progressOne(s));
 
 // Stop this instance's running jobs when the session closes, so no build is left behind.
 let closing=false;
-const SHUTDOWN_MS = Math.max(500, Number(process.env.OPENCODE_SHUTDOWN_MS ?? 5000));
+const SHUTDOWN_MS = Math.max(500, envNumber("OPENCODE_SHUTDOWN_MS", 5000));
 async function shutdown() {
   if (closing) return;
   closing=true;
