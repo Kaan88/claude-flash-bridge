@@ -758,7 +758,7 @@ await test("with OPENCODE_TASKS a job is an MCP task: the run returns at once an
   assert.match(gone.result.content[0].text, /^status: cancelled/);
 
   // the older protocol still works on the same server
-  assert.equal((await t.start()).serverInfo.version, "3.7.0");
+  assert.equal((await t.start()).serverInfo.version, "3.8.0");
   t.stop();
 });
 
@@ -872,7 +872,7 @@ await test("unavailable service falls back to standalone with worker DB; sign-in
   writeFileSync(`${db}.missing`,"fake");
   const before = readFileSync(join(fakeDir,"run.log"),"utf8");
   const result = await srv.result(await srv.run({prompt:"FAKE:quick"}));
-  assert.match(result.text,/provider "fake".*Config Studio › Workers.*bridge-auth.mjs" login fake/);
+  assert.match(result.text,/provider "fake".*Workers Studio › Workers.*bridge-auth.mjs" login fake/);
   assert.equal(readFileSync(join(fakeDir,"run.log"),"utf8"),before);
   assert.deepEqual(JSON.parse((await auth("status")).stdout).providers,[{id:"fake",status:"Missing",key:true,stored:false}]);
   const key = randomBytes(32);

@@ -14,8 +14,16 @@ Claude plans and reviews; the workers do the hands-on work.
 | **Workers** | The list of what Claude may run, in `~/.config/opencode-bridge/workers.json`. Each worker runs one OpenCode agent, Claude Code itself, or the Codex CLI. |
 | **The bridge** | This server. Claude asks it for a worker by name. Anything that is not on the list is refused: no other OpenCode agent or model can be reached. |
 
-[OpenCode Config Studio](https://github.com/Kaan88/opencode-config-studio) edits all of it: OpenCode's models and
+[Workers Studio](studio/README.md), the desktop app in this repository's `studio/` folder (it was OpenCode Config
+Studio, in a repository of its own), edits all of it: OpenCode's models and
 agents, the worker list, and it installs and updates this bridge.
+
+## What is where
+
+| Path | What |
+|---|---|
+| the repository root | The bridge: `server.mjs` and its helpers, the setup scripts, `test/`. An installed bridge is a copy or clone of this repository; only the root files run. |
+| `studio/` | Workers Studio, the desktop app (Tauri). Built separately; see its README. |
 
 ## Tools
 
@@ -108,7 +116,7 @@ bridge no longer needs to wake it in worker mode.
 
 ### Signing in for workers
 
-Open **OpenCode Config Studio › Workers › Worker sign-ins** and click **Check sign-ins**. Choose **Enter API key** for DeepSeek, or **Sign in**
+Open **Workers Studio › Workers › Worker sign-ins** and click **Check sign-ins**. Choose **Enter API key** for DeepSeek, or **Sign in**
 for OpenAI and finish OpenCode's browser flow. Click **Check sign-ins** afterwards. This list reflects saved
 workers; Claude Code workers use their existing Claude accounts. Missing worker credentials are reported before
 the model is called. In a terminal, from the bridge installation directory:

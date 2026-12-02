@@ -1,6 +1,6 @@
-// Workers page: the one list of what Claude Code can hand work to through the bridge. A worker runs either an
-// OpenCode agent or Claude Code itself; Claude sees these names and nothing else.
-import { STARTER_WORKERS, WORKER_EFFORTS, WORKER_MODELS, WORKER_NAME, WORKER_RUNS, agentWorker, editPolicy, formatRef, freeId, parseRef, setPath, workerBill } from "../core.js";
+// Workers page: the one list of what Claude Code can hand work to through the bridge. A worker runs Claude Code
+// itself, the Codex CLI or an OpenCode agent; Claude sees these names and nothing else.
+import { CODEX_MODELS, STARTER_WORKERS, WORKER_MODELS, WORKER_NAME, WORKER_RUNS, agentWorker, editPolicy, effortsOf, formatRef, freeId, parseRef, setPath, switchWorkerRuns, workerBill, workerKind } from "../core.js";
 import { button, confirmDialog, dialog, el, field, notice, select, textInput, toggle } from "../dom.js";
 import { modelPicker } from "../pickers.js";
 import { mark, render, S } from "../state.js";
@@ -11,7 +11,17 @@ const EDITS = [
   { value: "follow", label: "When Claude allows it" },
   { value: "never", label: "Never (read-only)" },
 ];
-const EFFORT_OPTIONS = [{ value: "", label: "Model default" }, ...WORKER_EFFORTS.map((e) => ({ value: e, label: e }))];
+const effortOptions = (w) => [{ value: "", label: "Model default" }, ...effortsOf(w).map((e) => ({ value: e, label: e }))];
+// A Codex model: the usual ids are offered, any other can be typed; empty is the one Codex's own config names.
+const codexModelInput = (w, onchange, label) => {
+  const id = "codex-models";
+  return el(
+    "span",
+    {},
+    textInput(w.model, (v) => onchange(v.trim() || undefined), label, { placeholder: "Codex's own model", list: id }),
+    el("datalist", { id }, ...CODEX_MODELS.map((m) => el("option", { value: m }))),
+  );
+};
 const list = () => (S.workers.workers ??= {});
 const agentNames = () => [...new Set([...Object.keys(S.config.agents || {}), ...BUILT_IN])];
 const agentOptions = (current) => {
@@ -32,7 +42,7 @@ export function workersPage(root) {
         el("h2", { text: "Workers" }),
         el("p", {
           class: "lead",
-          text: "What Claude Code can hand work to. Claude sees these workers and nothing else: an OpenCode agent or model is reachable only through a worker listed here. Name one in a prompt, for example \"ask cc-reviewer to check src/\".",
+          text: "What Claude Code can hand work to. Claude sees these workers and nothing else: Claude Code, the Codex CLI (GPT, and images) or an OpenCode agent, each reachable only through a worker listed here. Name one in a prompt, for example \"ask cc-reviewer to check src/\".",
         }),
       ),
       button("+ New worker", newWorkerDialog, "primary"),
@@ -58,7 +68,7 @@ export function workersPage(root) {
         "section",
         { class: "card empty" },
         el("h3", { text: "No workers yet" }),
-        el("p", { text: "Without a worker Claude can run nothing through the bridge. Start with three Claude Code workers (cc-haiku, cc-sonnet, cc-reviewer), or offer an OpenCode agent from the Agents page." }),
+        el("p", { text: "Without a worker Claude can run nothing through the bridge. Start with three Claude Code workers (cc-haiku, cc-sonnet, cc-reviewer), add a Codex worker for GPT and images, or offer an OpenCode agent from the Agents page." }),
         el("div", { class: "actions" }, button("Add the starter set", addStarters, "primary"), button("+ New worker", newWorkerDialog)),
       ),
     );
@@ -80,7 +90,7 @@ export function workersPage(root) {
     el(
       "p",
       { class: "hint" },
-      `Saved to ${S.workersPath}. Claude sessions see changes within seconds; no restart needed. A Claude Code worker runs on your Claude plan with Claude Code's tools and your CLAUDE.md, without MCP servers. An OpenCode worker runs its agent with that agent's permissions, on that provider's bill.`,
+      `Saved to ${S.workersPath}. Claude sessions see changes within seconds; no restart needed. A Claude Code worker runs on your Claude plan with Claude Code's tools and your CLAUDE.md, without MCP servers. A Codex worker runs the Codex CLI on whatever Codex is signed in to (run "codex login" once), and can generate images. An OpenCode worker runs its agent with that agent's permissions, on that provider's bill.`,
     ),
   );
 }
@@ -88,11 +98,9 @@ export function workersPage(root) {
 function workerCard(name, w) {
   const set = (keys, v) => (setPath(w, keys, v), mark());
   const claude = w.runs === "claude";
+  const codex = w.runs === "codex";
   const switchRuns = (runs) => {
-    const kept = { runs, description: w.description, readOnly: w.readOnly, disabled: w.disabled };
-    for (const k of Object.keys(w)) delete w[k];
-    Object.assign(w, kept, runs === "claude" ? { model: "sonnet" } : { agent: agentNames()[0] });
-    for (const k of Object.keys(w)) if (w[k] === undefined) delete w[k];
+    switchWorkerRuns(w, runs, agentNames()[0]);
     mark();
     render();
   };
@@ -100,7 +108,12 @@ function workerCard(name, w) {
   if (claude) {
     fields.push(
       field("Model", select(WORKER_MODELS, w.model, (v) => (set(["model"], v), render()), `Model for ${name}`)),
-      field("Effort", select(EFFORT_OPTIONS, w.effort || "", (v) => set(["effort"], v || undefined), `Effort for ${name}`), "Claude can still ask for another level per job."),
+      field("Effort", select(effortOptions(w), w.effort || "", (v) => set(["effort"], v || undefined), `Effort for ${name}`), "Claude can still ask for another level per job."),
+    );
+  } else if (codex) {
+    fields.push(
+      field("Model", codexModelInput(w, (v) => set(["model"], v), `Model for ${name}`), "A Codex model id. Leave it empty for the one Codex is set to."),
+      field("Effort", select(effortOptions(w), w.effort || "", (v) => set(["effort"], v || undefined), `Effort for ${name}`), "Codex refuses a level the model does not have."),
     );
   } else {
     const agent = S.config.agents?.[w.agent];
@@ -122,12 +135,12 @@ function workerCard(name, w) {
     field("File edits", select(EDITS, w.readOnly ? "never" : "follow", (v) => set(["readOnly"], v === "never" || undefined), `File edits for ${name}`), "Read-only workers are refused for edit jobs."),
     field("Description", textInput(w.description, (v) => set(["description"], v || undefined), `Description for ${name}`, { placeholder: "What it's for; Claude reads this" })),
   );
-  const instructions = claude ? el("details", { class: "inline" }, el("summary", { text: w.instructions ? "Instructions (custom)" : "Instructions" })) : null;
+  const instructions = claude || codex ? el("details", { class: "inline" }, el("summary", { text: w.instructions ? "Instructions (custom)" : "Instructions" })) : null;
   instructions?.append(
     el("textarea", {
       rows: "5",
       "aria-label": `Instructions for ${name}`,
-      placeholder: "Added to the worker's system prompt, e.g. the role it plays or the format of its answer (optional)",
+      placeholder: codex ? "Put before the prompt of a new session, e.g. the role it plays or the format of its answer (optional)" : "Added to the worker's system prompt, e.g. the role it plays or the format of its answer (optional)",
       value: w.instructions || "",
       oninput: (e) => set(["instructions"], e.target.value || undefined),
     }),
@@ -145,7 +158,8 @@ function workerCard(name, w) {
         el(
           "div",
           { class: "meta" },
-          el("span", { class: "status", text: claude ? `Claude Code ${w.model}` : `OpenCode agent ${w.agent}` }),
+          el("span", { class: "status", text: workerKind(w) }),
+          codex ? el("span", { class: "status", text: "images" }) : null,
           el("span", { class: `status${claude ? "" : " up"}`, text: workerBill(w) }),
           (S.workers.default || "") === name ? el("span", { class: "status", text: "default" }) : null,
         ),
@@ -207,7 +221,9 @@ function newWorkerDialog() {
   const draw = () => {
     detail.replaceChildren(
       ...(w.runs === "claude"
-        ? [field("Model", select(WORKER_MODELS, w.model, (v) => (w.model = v), "Model")), field("Effort", select(EFFORT_OPTIONS, w.effort || "", (v) => (w.effort = v || undefined), "Effort"))]
+        ? [field("Model", select(WORKER_MODELS, w.model, (v) => (w.model = v), "Model")), field("Effort", select(effortOptions(w), w.effort || "", (v) => (w.effort = v || undefined), "Effort"))]
+        : w.runs === "codex"
+        ? [field("Model", codexModelInput(w, (v) => (v ? (w.model = v) : delete w.model), "Model"), "Empty: the one Codex is set to."), field("Effort", select(effortOptions(w), w.effort || "", (v) => (w.effort = v || undefined), "Effort"))]
         : [field("OpenCode agent", select(agentOptions(w.agent), w.agent, (v) => (w.agent = v), "OpenCode agent"), "Runs on the agent's own model; change that on the worker's card.")]),
     );
   };
@@ -224,10 +240,10 @@ function newWorkerDialog() {
           delete w.effort;
           delete w.agent;
           if (v === "claude") w.model = "sonnet";
-          else w.agent = agentNames()[0];
+          else if (v === "opencode") w.agent = agentNames()[0];
           draw();
         }, "What runs it"),
-        "An OpenCode agent runs on its provider's bill; Claude Code runs on your Claude plan.",
+        "Claude Code runs on your Claude plan; the Codex CLI on what Codex is signed in to; an OpenCode agent on its provider's bill.",
       ),
       detail,
       field("File edits", select(EDITS, "follow", (v) => (w.readOnly = v === "never" || undefined), "File edits")),

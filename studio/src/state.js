@@ -14,7 +14,7 @@ export const S = {
   schemaSource: "",
   catalog: [], // { provider, id, name, variants[] } from `opencode api model.list`
   catalogError: "",
-  page: "models",
+  page: "workers",
   rawDraft: null, // text of the raw JSON editor while it has edits
   base: "", // the config as loaded, to tell whether it needs writing
   workers: { workers: {} }, // the bridge's worker list: what Claude may run

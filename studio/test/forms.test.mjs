@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { makeValidator, reasoningOf, setReasoning, setVision, hasVision, setPath, parseTokens, formatTokens, parseRef, formatRef, newBackend, freeId, localTwin, isReadOnly, setReadOnly, editPolicy, setEditPolicy, checkWorkers, STARTER_WORKERS, migrateWorkers, workersOfAgent, contextState, setContextMode, skipsMagic, setSkipMagic, MAGIC_SKIP } from "../src/core.js";
+import { makeValidator, reasoningOf, setReasoning, setVision, hasVision, setPath, parseTokens, formatTokens, parseRef, formatRef, newBackend, freeId, localTwin, isReadOnly, setReadOnly, editPolicy, setEditPolicy, checkWorkers, switchWorkerRuns, workerBill, workerKind, effortsOf, STARTER_WORKERS, migrateWorkers, workersOfAgent, contextState, setContextMode, skipsMagic, setSkipMagic, MAGIC_SKIP } from "../src/core.js";
 
 const check = makeValidator(JSON.parse(readFileSync(new URL("../src/schema.json", import.meta.url))), JSON.parse(readFileSync(new URL("../src/model-schema.json", import.meta.url))));
 const wrap = (m) => ({ providers: { p: { ...newBackend({ name: "P", url: "http://127.0.0.1:1/v1" }), models: { m } } } });
@@ -86,6 +86,20 @@ test("workers: names, what runs them, models and efforts are checked; starters a
   assert.throws(() => checkWorkers({ workers: { x: { runs: "opencode" } } }), /agent/);
   assert.throws(() => checkWorkers({ workers: { x: { runs: "opencode", agent: "a", model: "no-slash" } } }), /provider\/id/);
   assert.throws(() => checkWorkers({ default: "gone", workers: {} }), /default worker/);
+});
+
+test("workers: a Codex worker needs no model, takes Codex's efforts, and keeps its instructions when it becomes a Claude one", () => {
+  assert.ok(checkWorkers({ workers: { cx: { runs: "codex" }, sol: { runs: "codex", model: "gpt-6.2-sol", effort: "ultra", instructions: "Be brief." } } }));
+  assert.throws(() => checkWorkers({ workers: { x: { runs: "codex", model: "openai/gpt 6" } } }), /Codex model/);
+  assert.throws(() => checkWorkers({ workers: { x: { runs: "codex", effort: "none" } } }), /effort/);
+  assert.ok(effortsOf({ runs: "codex" }).includes("ultra") && !effortsOf({ runs: "claude" }).includes("ultra"));
+  assert.match(workerBill({ runs: "codex" }), /not your Claude plan/);
+  assert.equal(workerKind({ runs: "codex" }), "Codex CLI (its own model)");
+  assert.equal(workerKind({ runs: "codex", model: "gpt-6.2-sol" }), "Codex CLI gpt-6.2-sol");
+  const w = { runs: "codex", model: "gpt-6.2-sol", effort: "ultra", instructions: "Be brief.", description: "d", readOnly: true };
+  assert.deepEqual(switchWorkerRuns(w, "claude"), { runs: "claude", description: "d", readOnly: true, instructions: "Be brief.", model: "sonnet" });
+  assert.deepEqual(switchWorkerRuns(w, "opencode", "flash"), { runs: "opencode", description: "d", readOnly: true, agent: "flash" });
+  assert.deepEqual(switchWorkerRuns(w, "codex"), { runs: "codex", description: "d", readOnly: true });
 });
 
 test("workers: the list of an earlier install is the default agent plus its Claude workers", () => {

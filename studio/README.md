@@ -1,6 +1,8 @@
-# OpenCode Config Studio
+# Workers Studio
 
-A desktop editor for OpenCode's `~/.config/opencode/opencode.json`, shared by the CLI and OpenCode Desktop.
+The desktop app of this repository (it was OpenCode Config Studio, in a repository of its own, until the two were
+joined). It edits the list of workers Claude Code can hand work to through the [bridge](../README.md), installs and
+updates that bridge, and edits OpenCode's `~/.config/opencode/opencode.json`, shared by the CLI and OpenCode Desktop.
 It is one executable, `OpenCodeConfigStudio.exe` (about 5 MB), and needs nothing else: it runs on WebView2, which
 ships with Windows 10/11.
 
@@ -9,9 +11,10 @@ This fills that gap: LM Studio, llama.cpp, Strata and any other OpenAI-compatibl
 
 ## What it does
 
-Six pages in two groups, so it is plain whose settings a page holds. **OpenCode** (Models, Agents, Context, Advanced) is what
-OpenCode itself uses. **Claude bridge** (Workers, Bridge) is what Claude Code can hand work to through
-[claude-flash-bridge](https://github.com/Kaan88/claude-flash-bridge). Everyday edits are plain switches and fields, no JSON.
+Six pages in two groups, so it is plain whose settings a page holds. **Workers** (Workers, Bridge) is what Claude Code
+can hand work to through the bridge: Claude Code itself, the Codex CLI (GPT, and images) or an OpenCode agent.
+**OpenCode** (Models, Agents, Context, Advanced) is OpenCode's own configuration, which the OpenCode workers (DeepSeek,
+local models) run on. Everyday edits are plain switches and fields, no JSON.
 
 - **Models.** The default model, then one card per server with its models in a table: display name, context,
   max output (type `32k` or `1m`), tools, vision, reasoning (Auto / Off / On), default, enabled. Expand a row for effort
@@ -36,7 +39,8 @@ OpenCode itself uses. **Claude bridge** (Workers, Bridge) is what Claude Code ca
   that leaves the plugin out (`magicContextInJobs` in the bridge's workers file; on unless set to `true`).
 - **Advanced.** Every other setting through a form generated from OpenCode's schema, and the raw JSON.
 - **Workers.** The one list of what Claude may run through the bridge, saved to `~/.config/opencode-bridge/workers.json`.
-  A worker runs an OpenCode agent (optionally on another model) or Claude Code itself (model, effort, instructions);
+  A worker runs Claude Code itself (model, effort, instructions), the Codex CLI (a Codex model id or Codex's own,
+  effort, instructions; it can generate images) or an OpenCode agent (optionally on another model);
   each has a description Claude reads, can be read-only, and one is the default. Claude sees these names and nothing
   else of OpenCode. Each agent card on the Agents page says whether it is offered to Claude, with an **Offer to Claude**
   button. The first time, the list is made from the default agent and the older `~/.claude/claude-workers.json`.
@@ -46,7 +50,7 @@ OpenCode itself uses. **Claude bridge** (Workers, Bridge) is what Claude Code ca
   Worker key entry goes over a private stdin pipe to the bridge helper and on to the worker service; it isn't
   saved in the Studio config or its backups. Status uses OpenCode's integration metadata, never its secret export.
 - **Bridge.** What does what, whether the bridge is installed, its version and the latest one, where it is registered
-  (Claude Code, Claude Desktop), and a button that opens a terminal running the bridge's own setup script to install or
+  (Claude Code, Claude Desktop), whether Node.js, the Claude Code CLI, OpenCode and the Codex CLI are found, and a button that opens a terminal running the bridge's own setup script to install or
   update it.
 - **Reload OpenCode** runs `opencode reload` so the running service picks up the saved file.
 
@@ -71,7 +75,7 @@ OpenCode itself uses. **Claude bridge** (Workers, Bridge) is what Claude Code ca
 
 ## Build
 
-Needs Node 18+, Rust and the Tauri CLI (`cargo install tauri-cli --version ^2`).
+From this folder (`studio/`). Needs Node 18+, Rust and the Tauri CLI (`cargo install tauri-cli --version ^2`).
 
 ```powershell
 npm install

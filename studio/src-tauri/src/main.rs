@@ -419,6 +419,7 @@ struct BridgeStatus {
     node: bool,
     claude: bool,
     opencode: bool,
+    codex: bool,
     command: String,
 }
 
@@ -458,6 +459,11 @@ fn on_path(name: &str) -> bool {
         .unwrap_or(false)
 }
 
+// Where OpenAI's installer puts the Codex CLI on Windows when it is not on PATH.
+fn codex_install() -> PathBuf {
+    PathBuf::from(std::env::var_os("LOCALAPPDATA").unwrap_or_default()).join("Programs").join("OpenAI").join("Codex").join("bin").join("codex.exe")
+}
+
 // The one-step setup of the bridge's README: installs what is missing, updates the bridge, registers it.
 fn bridge_setup_command() -> String {
     if cfg!(windows) {
@@ -490,6 +496,7 @@ async fn bridge_status() -> Result<BridgeStatus, String> {
             node: on_path("node"),
             claude: on_path("claude") || home().join(".local").join("bin").join(claude_exe).is_file(),
             opencode: studio_opencode_program().is_some(),
+            codex: on_path("codex") || codex_install().is_file(),
             command: bridge_setup_command(),
         }
     })

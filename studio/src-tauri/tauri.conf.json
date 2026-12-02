@@ -2,7 +2,7 @@
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "OpenCode Config Studio",
   "mainBinaryName": "OpenCodeConfigStudio",
-  "version": "3.1.1",
+  "version": "3.8.0",
   "identifier": "app.opencode-config-studio",
   "build": {
     "frontendDist": "../dist",
@@ -11,7 +11,7 @@
   "app": {
     "withGlobalTauri": true,
     "windows": [
-      { "title": "OpenCode Config Studio", "width": 1280, "height": 880, "minWidth": 760, "minHeight": 560 }
+      { "title": "Workers Studio", "width": 1280, "height": 880, "minWidth": 760, "minHeight": 560 }
     ],
     "security": {
       "csp": "default-src 'self' ipc: http://ipc.localhost; script-src 'self' 'unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data:"

@@ -10,10 +10,11 @@ import { workersPage } from "./pages/workers.js";
 import { applyRaw, invoke, loadCatalog, loadFile, loadSchema, onDirty, S, saveFile, setRender } from "./state.js";
 
 const PAGES = { models: ["Models", modelsPage], agents: ["Agents", agentsPage], context: ["Context", contextPage], advanced: ["Advanced", advancedPage], workers: ["Workers", workersPage], bridge: ["Bridge", bridgePage] };
-// The sidebar says whose settings a page holds: OpenCode's own, or what Claude Code can reach through the bridge.
+// The sidebar says whose settings a page holds: what Claude Code can hand work to through the bridge (what the
+// app is for), then OpenCode's own configuration, which the OpenCode workers run on.
 const GROUPS = [
-  ["OpenCode", "Used by OpenCode itself", ["models", "agents", "context", "advanced"]],
-  ["Claude bridge", "What Claude Code can hand work to", ["workers", "bridge"]],
+  ["Workers", "What Claude Code can hand work to", ["workers", "bridge"]],
+  ["OpenCode", "Its own settings, for OpenCode workers", ["models", "agents", "context", "advanced"]],
 ];
 
 export function go(id) {
@@ -50,7 +51,7 @@ setRender(render);
 
 onDirty(() => {
   $("#savebar").hidden = !S.dirty;
-  document.title = `${S.dirty ? "• " : ""}OpenCode Config Studio`;
+  document.title = `${S.dirty ? "• " : ""}Workers Studio`;
 });
 
 const save = () => act(async () => {

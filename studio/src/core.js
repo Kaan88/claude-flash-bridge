@@ -321,7 +321,8 @@ export function importCandidates(models, agents = {}) {
 // ---- workers: the one list of what Claude can run through the bridge ----
 // File (read by the bridge, ~/.config/opencode-bridge/workers.json):
 // { "default": "<name>", "workers": { "<name>": { runs: "opencode", agent, model?, effort?, readOnly?, disabled?, description? }
-//                                   | { runs: "claude", model, effort?, readOnly?, disabled?, description?, instructions? } } }
+//                                   | { runs: "claude", model, effort?, readOnly?, disabled?, description?, instructions? }
+//                                   | { runs: "codex", model?, effort?, readOnly?, disabled?, description?, instructions? } } }
 export const WORKER_MODELS = [
   { value: "fable", label: "Fable" },
   { value: "opus", label: "Opus" },
@@ -330,10 +331,17 @@ export const WORKER_MODELS = [
 ];
 export const WORKER_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 export const WORKER_NAME = /^[A-Za-z0-9][\w.-]*$/;
+// The Codex CLI's own levels; it refuses one a model does not have.
+export const CODEX_EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultra"];
+export const CODEX_MODEL = /^[A-Za-z0-9][\w.:-]*$/;
+// Offered in the model field; any other id Codex knows can be typed.
+export const CODEX_MODELS = ["gpt-6.2-sol", "gpt-6.2-astra", "gpt-6.1-terra", "gpt-6.1-sol", "gpt-6-astra", "gpt-6-sol", "gpt-6-luna"];
 export const WORKER_RUNS = [
-  { value: "opencode", label: "An OpenCode agent" },
   { value: "claude", label: "Claude Code itself" },
+  { value: "codex", label: "The Codex CLI (GPT, images)" },
+  { value: "opencode", label: "An OpenCode agent" },
 ];
+export const effortsOf = (w) => (w?.runs === "codex" ? CODEX_EFFORTS : WORKER_EFFORTS);
 export function checkWorkers(file) {
   const list = file?.workers || {};
   for (const [name, w] of Object.entries(list)) {
@@ -341,10 +349,13 @@ export function checkWorkers(file) {
     if (w.runs === "claude") {
       if (!WORKER_MODELS.some((m) => m.value === w.model)) throw Error(`Worker "${name}": pick a Claude model.`);
       if (w.effort && !WORKER_EFFORTS.includes(w.effort)) throw Error(`Worker "${name}": unknown effort "${w.effort}".`);
+    } else if (w.runs === "codex") {
+      if (w.model && !CODEX_MODEL.test(w.model)) throw Error(`Worker "${name}": the Codex model is an id such as gpt-6.2-sol, or empty for Codex's own.`);
+      if (w.effort && !CODEX_EFFORTS.includes(w.effort)) throw Error(`Worker "${name}": unknown effort "${w.effort}".`);
     } else if (w.runs === "opencode") {
       if (!w.agent || typeof w.agent !== "string") throw Error(`Worker "${name}": pick the OpenCode agent it runs.`);
       if (w.model && !/^[^/\s#]+\/[^\s#]+$/.test(w.model)) throw Error(`Worker "${name}": the model must look like provider/id.`);
-    } else throw Error(`Worker "${name}": choose what runs it, an OpenCode agent or Claude Code.`);
+    } else throw Error(`Worker "${name}": choose what runs it: Claude Code, the Codex CLI or an OpenCode agent.`);
   }
   if (file?.default && !list[file.default]) throw Error(`The default worker "${file.default}" is not in the list.`);
   return true;
@@ -379,7 +390,18 @@ export function migrateWorkers(legacy, agents = {}, defaultAgent = "deepseek-fla
   return { ...(first ? { default: workers[defaultAgent] ? defaultAgent : first } : {}), workers };
 }
 // What a worker costs, in the words the pages use.
-export const workerBill = (w) => (w.runs === "claude" ? "Uses your Claude plan" : "Does not use your Claude plan");
+export const workerBill = (w) => (w.runs === "claude" ? "Uses your Claude plan" : w.runs === "codex" ? "Uses Codex's sign-in, not your Claude plan" : "Does not use your Claude plan");
+// What runs a worker, in a few words.
+export const workerKind = (w) => (w.runs === "claude" ? `Claude Code ${w.model}` : w.runs === "codex" ? `Codex CLI ${w.model || "(its own model)"}` : `OpenCode agent ${w.agent}`);
+// A worker of another kind keeps what every kind has and starts with that kind's own fields.
+export function switchWorkerRuns(w, runs, firstAgent = "") {
+  const kept = { runs, description: w.description, readOnly: w.readOnly, disabled: w.disabled };
+  if (runs !== "opencode" && w.runs !== "opencode") kept.instructions = w.instructions; // both CLIs take them
+  for (const k of Object.keys(w)) delete w[k];
+  Object.assign(w, kept, runs === "claude" ? { model: "sonnet" } : runs === "opencode" ? { agent: firstAgent } : {});
+  for (const k of Object.keys(w)) if (w[k] === undefined) delete w[k];
+  return w;
+}
 
 // ---- context management: the Magic Context plugin, or OpenCode's own compaction ----
 // The two interfere when both run, so the app switches them together: the plugin listed and compaction.auto false,
