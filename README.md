@@ -331,7 +331,7 @@ installers as they are at that moment: nothing is pinned to a version or checked
 repository and read `setup.ps1` / `setup.sh` first if that matters to you ("Install by hand" below). It:
 
 1. installs what is missing: Node.js (winget on Windows, Homebrew on macOS), Git (Windows; otherwise the repo
-   comes as an archive), Claude Code (its official installer) and OpenCode (`npm i -g @opencode/cli`);
+   comes as an archive), Claude Code (its official installer), OpenCode (`npm i -g @opencode/cli`) and the Codex CLI (winget `OpenAI.Codex` on Windows, `npm i -g @openai/codex` elsewhere; optional: a failure only leaves Codex workers unavailable, and it still needs `codex login` once);
 2. uses the bridge that is already installed: the copy Claude Code or Claude Desktop is registered with,
    wherever it lives, otherwise `~/.claude/mcp-servers/opencode-agent`. A git clone gets a fast-forward
    `git pull` (skipped with a warning if it has local changes or there's no network); any other copy is used as

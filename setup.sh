@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # One-step setup and update of the OpenCode bridge on macOS and Linux:
 #   curl -fsSL https://raw.githubusercontent.com/Kaan88/claude-flash-bridge/main/setup.sh | bash
-# Installs only what is missing: Claude Code, OpenCode, Node.js (through Homebrew on macOS) and this bridge. A
+# Installs only what is missing: Claude Code, OpenCode, the Codex CLI, Node.js (through Homebrew on macOS) and this bridge. A
 # bridge already installed is used where it is (the copy Claude is registered with, else
 # ~/.claude/mcp-servers/opencode-agent; a git clone is updated). Signs OpenCode in to DeepSeek if it has no key yet
 # (the key is typed into OpenCode's own prompt and never passes through this script), then runs install.mjs.
@@ -49,6 +49,13 @@ elif [ "${FLASH_BRIDGE_UPGRADE:-}" = "1" ]; then
 fi
 have opencode || { echo "OpenCode still not found after installing; open a new terminal and run this again." >&2; exit 1; }
 say "OpenCode $(opencode --version)"
+
+# 3b. Codex CLI (for workers that run Codex; optional, so a failure here does not stop the setup)
+if ! have codex; then
+  say "Installing the Codex CLI"
+  npm_global @openai/codex || warn "Codex CLI not installed; only workers that run Codex need it."
+fi
+have codex && say "Codex CLI $(codex --version) (sign it in once with: codex login)" || warn "Codex CLI not found; workers that run Codex stay unavailable until it is installed."
 
 # 4. The bridge itself: an installed copy is used as it is; only a missing one is installed.
 # A copy registered in Claude Code or Claude Desktop is found wherever it lives, not only in $DIR.

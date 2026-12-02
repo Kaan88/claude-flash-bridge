@@ -1,6 +1,6 @@
 # One-step setup and update of the OpenCode bridge on Windows:
 #   irm https://raw.githubusercontent.com/Kaan88/claude-flash-bridge/main/setup.ps1 | iex
-# Installs only what is missing: Node.js, Git, Claude Code, OpenCode and this bridge. A bridge already installed
+# Installs only what is missing: Node.js, Git, Claude Code, OpenCode, the Codex CLI and this bridge. A bridge already installed
 # is used where it is (the copy Claude is registered with, else ~/.claude/mcp-servers/opencode-agent; a git clone
 # is updated). Signs OpenCode in to DeepSeek if it has no key yet (the key is typed into OpenCode's own prompt and
 # never passes through this script), then runs install.mjs.
@@ -61,6 +61,17 @@ if (-not (Have opencode)) {
 }
 if (-not (Have opencode)) { throw "OpenCode still not found after installing; open a new terminal and run this again." }
 Say "OpenCode $((opencode --version) -join ' ')"
+
+# 4b. Codex CLI (for workers that run Codex; optional, so a failure here does not stop the setup).
+# OpenAI's installer puts codex.exe in this folder, which is not always on PATH; the bridge looks there too.
+$CodexExe = Join-Path $env:LOCALAPPDATA "Programs\OpenAI\Codex\bin\codex.exe"
+if (-not (Have codex) -and -not (Test-Path $CodexExe)) {
+    try { Winget-Install "OpenAI.Codex" "the Codex CLI" } catch { Warn "Codex CLI not installed ($($_.Exception.Message)); only workers that run Codex need it." }
+}
+if ((Have codex) -or (Test-Path $CodexExe)) {
+    $cx = if (Test-Path $CodexExe) { $CodexExe } else { "codex" }
+    Say "Codex CLI $((& $cx --version) -join ' ') (sign it in once with: codex login)"
+} else { Warn "Codex CLI not found; workers that run Codex stay unavailable until it is installed." }
 
 # 5. The bridge itself: an installed copy is used as it is; only a missing one is installed.
 # A copy registered in Claude Code or Claude Desktop is found wherever it lives, not only in $Dir.
