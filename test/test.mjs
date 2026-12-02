@@ -306,7 +306,7 @@ await test("a job runs, and its reply ends with session and one stats line", asy
   const job = await one.run({ prompt: "FAKE:quick" });
   const r = await one.result(job);
   assert.equal(r.isError, false, r.text);
-  assert.match(r.text, /^PONG\n\n---\nsession: ses_fake\d+ .* · cost \$0\.0010 · reasoning 5 tok\nstats: 1 tool call · total \d+s · peak idle \d+s · last tool shell$/);
+  assert.match(r.text, /^PONG\n\n---\nsession: ses_fake\d+ .* · cost \$0\.0010 · reasoning 5 tok\nstats: 1 tool call · total \d+s · peak idle \d+s · last tool shell(?: · queued \d+s first)?$/);
 });
 
 await test("a job whose connection OpenCode's service dropped goes on in the same session", async () => {
@@ -348,7 +348,7 @@ await test("a tool call in flight keeps a silent job alive past the plain idle l
     const r = await one.result(job);
     assert.equal(r.isError, false, r.text);
     assert.match(r.text, /^built\n/);
-    assert.match(r.text, /stats: 1 tool call · total \d+s · peak idle [6-9]s · last tool shell$/);
+    assert.match(r.text, /stats: 1 tool call · total \d+s · peak idle [6-9]s · last tool shell(?: · queued \d+s first)?$/);
   }
 });
 

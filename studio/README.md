@@ -51,7 +51,8 @@ local models) run on. Everyday edits are plain switches and fields, no JSON.
   saved in the Studio config or its backups. Status uses OpenCode's integration metadata, never its secret export.
 - **Bridge.** What does what, whether the bridge is installed, its version and the latest one, where it is registered
   (Claude Code, Claude Desktop), whether Node.js, the Claude Code CLI, OpenCode and the Codex CLI are found, and a button that opens a terminal running the bridge's own setup script to install or
-  update it.
+  update it. That is the script as it is on the repository's `main` branch at that moment (the command is shown on
+  the page); it is not pinned to a version or checked against a checksum.
 - **Reload OpenCode** runs `opencode reload` so the running service picks up the saved file.
 
 ## Safe saving

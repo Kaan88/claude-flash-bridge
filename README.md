@@ -282,7 +282,8 @@ to continue (`codex exec resume`).
   Codex's own config, skills and MCP servers. It does not use the Claude plan. `model` is a Codex model id; leave it
   out for the one Codex's config names. `effort` is low, medium, high, xhigh, max or ultra (Codex refuses a level
   the model does not have). `instructions` are put before the prompt of a new session.
-- Read-only jobs run in Codex's read-only sandbox. Edit jobs may write in the working folder
+- Read-only jobs run in Codex's read-only sandbox with approvals off, so a tool of one of your MCP servers that
+  needs approval is refused there (seen with codex-cli 0.170.0). Edit jobs may write in the working folder
   (`workspace-write`); what needs more, such as the network, goes to Codex's automatic reviewer, since nobody is
   there to ask.
 - **Images:** Codex can generate images with its built-in image tool, on read-only jobs too. It saves them under
@@ -325,7 +326,9 @@ macOS / Linux:
 curl -fsSL https://raw.githubusercontent.com/Kaan88/claude-flash-bridge/main/setup.sh | bash
 ```
 
-The same command installs and updates. It:
+The same command installs and updates. It runs the current `main` of this repository and the vendors' own
+installers as they are at that moment: nothing is pinned to a version or checked against a checksum. Clone the
+repository and read `setup.ps1` / `setup.sh` first if that matters to you ("Install by hand" below). It:
 
 1. installs what is missing: Node.js (winget on Windows, Homebrew on macOS), Git (Windows; otherwise the repo
    comes as an archive), Claude Code (its official installer) and OpenCode (`npm i -g @opencode/cli`);
@@ -400,9 +403,10 @@ A number that is no number (a typo) falls back to the default.
 
 ## Tests
 
-`node test/test.mjs` (no dependencies, about four minutes; it also runs `test/coordination.mjs`). It checks the rules on their own (queue places, idle
+`node test/test.mjs` (no dependencies, about five minutes; it also runs `test/coordination.mjs`). It checks the rules on their own (queue places, idle
 limits, the stats line) and then drives the server over MCP stdio against `test/fake-opencode.mjs`, a stand-in
-for the `opencode` executable, so no model is called.
+for the `opencode` and `codex` executables, so no model is called. Run it on a machine that is not busy: several
+tests time the start of the worker service.
 
 ## The working-mode prompt
 
