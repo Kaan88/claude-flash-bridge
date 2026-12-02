@@ -290,9 +290,25 @@ to continue (`codex exec resume`).
   the prompt (`-i`), so the worker sees them; other files are named for it to read.
 - A Codex session id looks like a Claude Code one. A continued session goes back to the worker that started it
   while the bridge still has that job's record (three days by default); after that, name the worker.
-- Do not register this bridge as an MCP server in Codex: a Codex worker would start it again.
-- Set `OPENCODE_CODEX=0` to switch these workers off, or `CODEX_EXE` when `codex` isn't found (on Windows an npm
-  install is a `.cmd` shim, which can't be started directly: name the real `codex.exe`).
+- The calling session's `CLAUDE_*` and `ANTHROPIC_*` variables and the keys the bridge keeps for OpenCode's
+  providers are not passed on; `OPENAI_API_KEY` is, since Codex may sign in with it.
+- Do not register this bridge as an MCP server in Codex: a Codex worker would start it again. Since **3.8.1** such
+  a copy refuses `opencode_run` (see "A worker does not hand work on"), but it is still started for nothing.
+- Set `OPENCODE_CODEX=0` to switch these workers off (it holds even where `CODEX_EXE` is set), or `CODEX_EXE` when
+  `codex` isn't found (on Windows an npm install is a `.cmd` shim, which can't be started directly: name the real
+  `codex.exe`).
+
+## A worker does not hand work on
+
+A worker whose own MCP configuration lists this bridge starts a second copy of it, and through that copy could
+run workers from inside a job. Claude Code workers load no MCP servers, so they never do. For the others, since
+**3.8.1** a copy that was started under a worker refuses `opencode_run` and says why; `opencode_result`,
+`opencode_list` and `opencode_cancel` still work there. The copy knows in two ways: every worker's process carries
+`OPENCODE_BRIDGE_WORKER` (its job id) in its environment, and so does the worker service; and because Codex hands
+an MCP server only a few system variables, the copy also looks for a running job's process among its own parent
+processes (the two share the state folder). An OpenCode worker in personal-service mode (`magicContextInJobs`)
+runs in your own OpenCode service, which carries no mark: there the rule is yours to keep. `OPENCODE_ALLOW_NESTED=1`
+in the copy's registration lifts the refusal.
 
 ## Install or update in one step
 
@@ -362,7 +378,8 @@ Each session runs its own copy of the server. After changing `server.mjs`: in a 
 | `CLAUDE_EXE` | found on PATH or in `~/.local/bin` | Claude Code CLI for workers that run Claude Code |
 | `OPENCODE_CLAUDE` | on | `0` switches off the workers that run Claude Code |
 | `CODEX_EXE` | found on PATH or in Codex's install folder | Codex CLI for workers that run Codex |
-| `OPENCODE_CODEX` | on | `0` switches off the workers that run Codex |
+| `OPENCODE_CODEX` | on | `0` switches off the workers that run Codex, also where `CODEX_EXE` is set |
+| `OPENCODE_ALLOW_NESTED` | off | `1`: a copy of the bridge started under a worker may run workers (see "A worker does not hand work on") |
 | `CODEX_HOME` | `~/.codex` | Codex's own folder; the bridge reads only the images a job generated from it |
 | `OPENCODE_MAX_REPLY_CHARS` | 20000 | cap on any reply (at least 2000) |
 | `OPENCODE_INCLUDE_FREE` | off | `1` lists OpenCode's own free models too |

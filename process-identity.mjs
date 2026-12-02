@@ -91,6 +91,47 @@ async function commandLine(pid) {
   if (process.platform==="linux") return readFileSync(`/proc/${pid}/cmdline`,"utf8").replaceAll("\0"," ");
   return (await run("ps",["-o","command=","-p",String(pid)],opts)).stdout;
 }
+// The process ids above `pid`, nearest first: its parent, that one's parent, and so on. One listing of the
+// process table answers it. A "parent" created after its child is a reused id, not an ancestor: the walk ends
+// there. An empty list when the table can't be read.
+export async function ancestors(pid = process.pid) {
+  const table = new Map(); // pid -> [parent pid, creation time or 0]
+  try {
+    if (win) {
+      const { stdout } = await run(ps, ["-NoProfile","-NonInteractive","-Command",
+        "Get-CimInstance Win32_Process -Property ProcessId,ParentProcessId,CreationDate | ForEach-Object { '{0} {1} {2}' -f $_.ProcessId,$_.ParentProcessId,$(if ($_.CreationDate) { $_.CreationDate.Ticks } else { 0 }) }"],
+        { ...opts, timeout: 15000, maxBuffer: 16 * 1024 * 1024 });
+      for (const line of stdout.split(/\r?\n/)) {
+        const [id, parent, born] = line.trim().split(/\s+/).map(Number);
+        if (id) table.set(id, [parent || 0, born || 0]);
+      }
+    } else if (process.platform === "linux") {
+      for (let id = pid, n = 0; id > 0 && n < 64 && !table.has(id); n++) {
+        const stat = readFileSync(`/proc/${id}/stat`, "utf8");
+        const fields = stat.slice(stat.lastIndexOf(")") + 2).split(" ");
+        table.set(id, [Number(fields[1]) || 0, Number(fields[19]) || 0]);
+        id = Number(fields[1]) || 0;
+      }
+    } else {
+      const { stdout } = await run("ps", ["-axo", "pid=,ppid="], { ...opts, maxBuffer: 16 * 1024 * 1024 });
+      for (const line of stdout.split("\n")) {
+        const [id, parent] = line.trim().split(/\s+/).map(Number);
+        if (id) table.set(id, [parent || 0, 0]);
+      }
+    }
+  } catch {
+    // an unreadable entry ends the walk where it is
+  }
+  const out = [];
+  for (let id = pid; out.length < 64; ) {
+    const [parent, born] = table.get(id) || [];
+    const above = table.get(parent);
+    if (!parent || parent === id || out.includes(parent) || !above || (born && above[1] && above[1] > born)) break;
+    out.push(parent);
+    id = parent;
+  }
+  return out;
+}
 // A 3.4.0 bridge left only an empty lease named after its PID. Tell a live one from a reused PID.
 export async function legacyBridge(pid) {
   try {

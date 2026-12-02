@@ -324,8 +324,10 @@ export async function supervise(token) {
     // the child's creation time, no successor can know jobs.db is free.
     gen.spawning=true; atomic(manifest,gen);
     try {
+      // The service runs only workers: a copy of this bridge that an MCP entry of OpenCode's config starts under
+      // it sees the mark and refuses to hand work on (see `workerAbove` in server.mjs).
       child=spawn(exe,["serve","--service","--hostname","127.0.0.1","--port",String(gen.port)],
-        {cwd:root,env:environment(null,root),stdio:"ignore",windowsHide:true});
+        {cwd:root,env:{...environment(null,root),OPENCODE_BRIDGE_WORKER:"the worker service"},stdio:"ignore",windowsHide:true});
       child.on("error",()=>{});
       gen.pid=child.pid || null; gen.birth=await birth(gen.pid);
     } catch (e) {

@@ -4,7 +4,7 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
-import { birth } from "../process-identity.mjs";
+import { ancestors, birth } from "../process-identity.mjs";
 import { randomBytes } from "node:crypto";
 import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -51,6 +51,9 @@ process.env.OPENCODE_CONFIG_DIR = join(root, "no-oc-config");
 process.env.BRIDGE_JOB_HOME = join(root, "workers");
 delete process.env.OPENCODE_DB;
 delete process.env.BRIDGE_JOB_CONFIG_DIR;
+// the tests may themselves run inside a worker's job: their servers are not that worker's
+delete process.env.OPENCODE_BRIDGE_WORKER;
+delete process.env.OPENCODE_ALLOW_NESTED;
 const bridge = await import(pathToFileURL(serverFile).href);
 
 await test("a queue place is free when its heartbeat stopped, its server died or its job ended", () => {
@@ -159,6 +162,13 @@ await test("a setting that is no number falls back to its default instead of bec
   assert.equal(bridge.envNumber("F", 10, 0, env), 10);
 });
 
+await test("the line of parent processes is read, nearest first", async () => {
+  const line = await ancestors();
+  assert.equal(line[0], process.ppid);
+  assert.ok(!line.includes(process.pid) && new Set(line).size === line.length, JSON.stringify(line));
+  assert.deepEqual(await ancestors(999999999), []);
+});
+
 // ---------- part 2: the server over MCP stdio, against the fake opencode ----------
 
 const fakeDir = join(root, "fake");
@@ -184,6 +194,7 @@ class Server {
         NODE_OPTIONS: `--import ${pathToFileURL(join(here, "fake-opencode.mjs")).href}`,
         FAKE_DIR: fakeDir,
         FAKE_REAL_NODE: process.execPath,
+        FAKE_SERVER: serverFile,
         OPENCODE_STATE_DIR: join(root, name),
         OPENCODE_BRIDGE_NO_MAIN: "",
         OPENCODE_TASKS: "",
@@ -757,6 +768,22 @@ await test("an argument that is not what its name says is refused before anythin
   assert.equal(bridge.checkArgs({ prompt: "x", session: "01a2376e-be0e-7fb0-92e7-bcaae2a5cd7c" }), "");
   assert.match(bridge.checkArgs({ prompt: "x", model: "-m" }), /may not begin with a dash/);
   assert.match(bridge.checkArgs({ prompt: "x", agent: "a\nb" }), /control character/);
+});
+await test("a copy of the bridge that a Codex worker starts refuses to run workers", async () => {
+  const r = await cx.result(await cx.run({ prompt: "FAKE:nest", worker: "cx", allow_edits: true }));
+  assert.match(r.text, /^NESTED SAID: This copy of the bridge was started by a worker \(job_[a-z0-9]+_\d+\), and a worker does not hand work to other workers\./, r.text);
+  // and one that finds the mark in its environment, as under Claude Code or OpenCode
+  const marked = new Server("state-marked", { OPENCODE_BRIDGE_WORKER: "job_abc_1" });
+  await marked.start();
+  const x = await marked.call("opencode_run", { prompt: "FAKE:quick" });
+  assert.equal(x.isError, true);
+  assert.match(x.text, /started by a worker \(job_abc_1\)/);
+  assert.match((await marked.call("opencode_list")).text, /^No job is queued or running\./, "looking still works");
+  marked.stop();
+  const allowed = new Server("state-nested-ok", { OPENCODE_BRIDGE_WORKER: "job_abc_1", OPENCODE_ALLOW_NESTED: "1" });
+  await allowed.start();
+  assert.match((await allowed.result(await allowed.run({ prompt: "FAKE:quick" }))).text, /^PONG/);
+  allowed.stop();
 });
 await test("a state folder deleted under a running server is made again: the next job runs and is not queued for ever", async () => {
   rmSync(join(root, "state-codex"), { recursive: true, force: true });

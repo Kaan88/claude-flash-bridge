@@ -14,7 +14,7 @@ import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, utimesSync, watchFile, writeFileSync } from "node:fs";
 import * as profile from "./job-service.mjs";
-import { birth, ownsPort } from "./process-identity.mjs";
+import { ancestors, birth, ownsPort, sameBirth } from "./process-identity.mjs";
 import { fileURLToPath } from "node:url";
 export { withoutMagic } from "./job-service.mjs";
 import { createInterface } from "node:readline";
@@ -1247,6 +1247,29 @@ function effortEnum() {
   return levels.length ? levels : FALLBACK_EFFORTS;
 }
 
+// ---- a worker does not hand work on ----
+// A worker whose own MCP configuration lists this bridge would start it again and could run workers from inside a
+// job, each of which could do the same. Claude Code workers load no MCP servers at all. For the others, a copy of
+// the bridge that finds itself under a worker refuses `opencode_run` (looking at jobs and stopping them still
+// works). It knows in two ways: the mark every worker's process gets in its environment, and, because Codex hands
+// an MCP server only a few system variables, its own line of parent processes, looked up among the running jobs.
+// OPENCODE_ALLOW_NESTED=1 in that copy's registration lifts the refusal.
+const WORKER_ENV = "OPENCODE_BRIDGE_WORKER";
+const ALLOW_NESTED = process.env.OPENCODE_ALLOW_NESTED === "1";
+let above; // undefined until asked; then what started this server (a job id), or ""
+async function workerAbove() {
+  if (ALLOW_NESTED) return "";
+  if (above !== undefined) return above;
+  if (process.env[WORKER_ENV]) return (above = String(process.env[WORKER_ENV]).slice(0, 80));
+  // the job that started this server runs for as long as this server does, so one look settles it
+  const running = pendingStates().filter((s) => s.status === "running" && s.childPid && s.owner !== process.pid);
+  if (!running.length) return (above = "");
+  const line = [process.ppid, ...(await ancestors().catch(() => []))];
+  return (above = running.find((s) => line.includes(s.childPid))?.id || "");
+}
+const NESTED = (by) =>
+  `This copy of the bridge was started by a worker (${by}), and a worker does not hand work to other workers. Do the task yourself, and say in your reply what should be given to another worker.`;
+
 const cancelledCalls = new Set(); // ids of tool calls the client gave up on
 const resultTool = () => ({
   name: "opencode_result",
@@ -1918,8 +1941,9 @@ function runClient(job, { prompt, directory, files = [], allow_edits = false, ag
     const start = (withArgs) =>
       spawn(exe, withArgs, {
         cwd,
-        // OpenCode takes its working folder from PWD when set, and an inherited PWD is this server's folder
-        env: codex ? codexEnv(cwd) : claude ? claudeEnv(cwd) : lease ? profile.environment(lease.svc, cwd) : { ...process.env, PWD: cwd },
+        // OpenCode takes its working folder from PWD when set, and an inherited PWD is this server's folder.
+        // The mark tells a copy of this bridge started under the worker what it is (see `workerAbove`).
+        env: { ...(codex ? codexEnv(cwd) : claude ? claudeEnv(cwd) : lease ? profile.environment(lease.svc, cwd) : { ...process.env, PWD: cwd }), [WORKER_ENV]: s.id },
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
         detached: process.platform !== "win32",
@@ -2555,6 +2579,8 @@ async function handle(msg) {
     if (params?.name === "opencode_run") {
       const wrong = checkArgs(a);
       if (wrong) return reply(wrong, true);
+      const by = await workerAbove();
+      if (by) return reply(NESTED(by), true);
       if (!ALLOW_ANY) {
         const refused = useWorker(a);
         if (refused) return reply(refused, true);
