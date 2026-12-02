@@ -277,11 +277,13 @@ export function migrateRegistration(file, { node, server, env = {}, pairs = [], 
 }
 // An account's own configuration file: for the standard folder it lies beside it, for any other inside it.
 export const claudeJsonOf = (dir, standard) => (samePath(dir, standard) ? join(dirname(resolve(standard)), ".claude.json") : join(dir, ".claude.json"));
-// The Claude account folders: the standard one, then those of the worker list's `claudeAccounts`.
-export function accountFolders(standard, workersFile) {
-  const listed = readJson(workersFile)?.claudeAccounts;
+// The Claude account folders: the standard one, then those of the worker lists' `claudeAccounts`.
+export function accountFolders(standard, ...workersFiles) {
   const out = [standard];
-  for (const dir of Array.isArray(listed) ? listed : []) if (typeof dir === "string" && dir && !out.some((d) => samePath(d, dir))) out.push(dir);
+  for (const file of workersFiles) {
+    const listed = readJson(file)?.claudeAccounts;
+    for (const dir of Array.isArray(listed) ? listed : []) if (typeof dir === "string" && dir && !out.some((d) => samePath(d, dir))) out.push(dir);
+  }
   return out;
 }
 
@@ -387,7 +389,7 @@ export async function migrate({ home, tmp, here, node = process.execPath, deskto
   const oldEntries = [standardJson, desktop].flatMap((file) => OLD_SERVERS.map((n) => (file ? readJson(file)?.mcpServers?.[n] : null))).filter((s) => s && typeof s === "object");
   const oldDirs = (name, fallback) => [...new Set([...fallback, ...oldEntries.map((s) => s.env?.[name]).filter((v) => typeof v === "string" && v)])];
   const oldInstalls = [at.oldInstall, ...oldEntries.map((s) => (Array.isArray(s.args) ? s.args.find((a) => typeof a === "string" && /server\.mjs$/.test(a)) : "")).filter(Boolean).map((a) => dirname(a))]
-    .filter((dir, i, all) => all.findIndex((d) => samePath(d, dir)) === i && !samePath(dir, here) && !samePath(dir, at.install));
+    .filter((dir, i, all) => all.findIndex((d) => samePath(d, dir)) === i && (fromOld || !samePath(dir, here)) && !samePath(dir, at.install));
   const reasons = await inUse({ settings: oldDirs("BRIDGE_JOB_HOME", [at.oldSettings]), states: oldDirs("OPENCODE_STATE_DIR", at.oldStates), installs: oldInstalls, processes, now });
   if (reasons.length && !force) return { refused: reasons };
 
@@ -412,7 +414,10 @@ export async function migrate({ home, tmp, here, node = process.execPath, deskto
   }
 
   // 4. registrations, in every account
-  const accounts = accountFolders(at.standard, join(at.settings, "workers.json"));
+  // the worker list of the settings folder, and one that a registration names instead (the variable's old name or new)
+  const lists = [standardJson, desktop].flatMap((file) => [...OLD_SERVERS, SERVER].map((n) => (file ? readJson(file)?.mcpServers?.[n]?.env : null)));
+  const named = lists.map((e) => e?.WORKERS_FILE || e?.BRIDGE_WORKERS_FILE).filter((v) => typeof v === "string" && v).map((v) => repath(v, pairs));
+  const accounts = accountFolders(at.standard, join(at.settings, "workers.json"), ...named);
   const registered = [];
   const projects = new Set();
   for (const [file, isDesktop] of [...accounts.map((dir) => [claudeJsonOf(dir, at.standard), false]), ...(desktop ? [[desktop, true]] : [])]) {

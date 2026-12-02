@@ -1,7 +1,8 @@
-# OpenCode bridge for Claude Code
+# Claude Workers
 
 A small MCP server (Node, no dependencies) that lets Claude hand work to **workers**: other models working on
-their own. A worker runs an agent in [OpenCode](https://opencode.ai) (DeepSeek Flash by default, on DeepSeek's
+their own. (Until 4.0.0 it was the "OpenCode bridge"; see [Renamed in 4.0.0](#renamed-in-400) if you have an
+older installation.) A worker runs an agent in [OpenCode](https://opencode.ai) (DeepSeek Flash by default, on DeepSeek's
 API, which doesn't count against your Claude usage limits), Claude Code itself in the background (which does), or
 OpenAI's Codex CLI (on your ChatGPT plan; it can also generate images).
 Claude plans and reviews; the workers do the hands-on work.
@@ -11,8 +12,8 @@ Claude plans and reviews; the workers do the hands-on work.
 | Piece | What it is |
 |---|---|
 | **OpenCode** | A separate coding agent with its own models, agents and plugins. Its configuration is its own. |
-| **Workers** | The list of what Claude may run, in `~/.config/opencode-bridge/workers.json`. Each worker runs one OpenCode agent, Claude Code itself, or the Codex CLI. |
-| **The bridge** | This server. Claude asks it for a worker by name. Anything that is not on the list is refused: no other OpenCode agent or model can be reached. |
+| **Workers** | The list of what Claude may run, in `~/.config/claude-workers/workers.json`. Each worker runs one OpenCode agent, Claude Code itself, or the Codex CLI. |
+| **The bridge** | This server, registered in Claude as `workers`. Claude asks it for a worker by name. Anything that is not on the list is refused: no other OpenCode agent or model can be reached. |
 
 [Workers Studio](studio/README.md), the desktop app in this repository's `studio/` folder (it was OpenCode Config
 Studio, in a repository of its own), edits all of it: OpenCode's models and
@@ -27,12 +28,14 @@ agents, the worker list, and it installs and updates this bridge.
 
 ## Tools
 
+Claude sees them as `mcp__workers__run`, `mcp__workers__result`, `mcp__workers__cancel` and `mcp__workers__list`.
+
 | Tool | What it does |
 |---|---|
-| `opencode_run` | Starts a job on a worker and returns **at once** with a job id (`job_k3x_2`). Inputs: `prompt`, `label` (optional: a short name shown in the task list; it becomes the tail of the job id, `job_k3x_2-card-fixes`, and the job still answers to `job_k3x_2`), `worker` (one of the listed names; the default worker when left out), `directory`, `allow_edits`, `session`, `effort` (one of that worker's model's levels), `files`, `timeout_seconds`, `idle_seconds`, `tool_idle_seconds`. |
-| `opencode_result` | `{ job }` or `{ jobs: [...] }`, plus `wait_seconds?`. **One call waits** for the job, or for **any** of the jobs (50 seconds by default, see "Waiting"), then returns each finished reply (ending in `session: ses_…`) and one progress line per job still running (elapsed time, last output, last tool, the tool call in flight, files edited, why it is queued). With `jobs`, each reply is returned once; call again only while it says jobs are still running. |
-| `opencode_cancel` | `{ job }`. Stops a queued or running job of **any** session: kills its process tree and interrupts its OpenCode session, so builds and tests it started stop too. The reply's `resume:` line says whether the session is idle or still busy. On a job that already timed out or failed it interrupts a session that is still busy. Edits stay on disk; the session can be continued. |
-| `opencode_list` | No input. The workers, how long a wait may be, and every queued and running job on the machine, from all sessions: id, state, model, owner process (alive or gone), start time, running time, last tool, last output, the tool call in flight, queue place; then who holds the places of each pool, and the sessions an ended job left busy in OpenCode. |
+| `run` | Starts a job on a worker and returns **at once** with a job id (`job_k3x_2`). Inputs: `prompt`, `label` (optional: a short name shown in the task list; it becomes the tail of the job id, `job_k3x_2-card-fixes`, and the job still answers to `job_k3x_2`), `worker` (one of the listed names; the default worker when left out), `directory`, `allow_edits`, `session`, `effort` (one of that worker's model's levels), `files`, `timeout_seconds`, `idle_seconds`, `tool_idle_seconds`. |
+| `result` | `{ job }` or `{ jobs: [...] }`, plus `wait_seconds?`. **One call waits** for the job, or for **any** of the jobs (50 seconds by default, see "Waiting"), then returns each finished reply (ending in `session: ses_…`) and one progress line per job still running (elapsed time, last output, last tool, the tool call in flight, files edited, why it is queued). With `jobs`, each reply is returned once; call again only while it says jobs are still running. |
+| `cancel` | `{ job }`. Stops a queued or running job of **any** session: kills its process tree and interrupts its OpenCode session, so builds and tests it started stop too. The reply's `resume:` line says whether the session is idle or still busy. On a job that already timed out or failed it interrupts a session that is still busy. Edits stay on disk; the session can be continued. |
+| `list` | No input. The workers, how long a wait may be, and every queued and running job on the machine, from all sessions: id, state, model, owner process (alive or gone), start time, running time, last tool, last output, the tool call in flight, queue place; then who holds the places of each pool, and the sessions an ended job left busy in OpenCode. |
 
 ### Workers
 
@@ -67,10 +70,10 @@ job never falls back to the server's own folder without a word), `files` are mad
 taken from the job's folder), `session` must be an id, and no name may begin with a dash, so nothing a caller
 sends is read by a CLI as one of its options. A value of the wrong kind is refused with the reason.
 
-While `workers.json` does not exist, the list is the default OpenCode agent (`OPENCODE_AGENT`, `deepseek-flash`) plus
+While `workers.json` does not exist, the list is the default OpenCode agent (`WORKERS_OPENCODE_AGENT`, `deepseek-flash`) plus
 the workers of the older `~/.claude/claude-workers.json`, so an install from before the list keeps working. Calls
 written for older versions that name a worker with `agent` still run; `model: "claude-code/opus"` and other models no
-longer do. `OPENCODE_ALLOW_ANY=1` brings the old behaviour back: every OpenCode model and agent is listed and can be
+longer do. `WORKERS_ALLOW_ANY=1` brings the old behaviour back: every OpenCode model and agent is listed and can be
 asked for with `model` and `agent`.
 
 ### Several Claude accounts
@@ -144,16 +147,16 @@ therefore belong only to workers. No personal credential rows are copied. Changi
 the work, not simply the number of jobs. If needed, run `node bridge-auth.mjs prune 30` while workers are idle.
 It examines up to the oldest 100 archived sessions, removing only childless sessions archived **and** last updated
 more than 30 days ago. Removed sessions can't be continued. SQLite can reuse freed pages; the file need not shrink.
-This is separate from `OPENCODE_KEEP_DAYS`, which cleans bridge logs.
+This is separate from `WORKERS_KEEP_DAYS`, which cleans bridge logs.
 
 ### Worker service contract (Studio, Claude Switch and other clients)
 
-The bridge atomically publishes `~/.config/opencode-bridge/job-service.json` on first use. `BRIDGE_JOB_HOME`
+The bridge atomically publishes `~/.config/claude-workers/job-service.json` on first use. `WORKERS_HOME`
 overrides its parent. Contract **version 1** has these fields:
 
 | Field | Meaning |
 |---|---|
-| `env` | Absolute `OPENCODE_CONFIG_DIR`, `XDG_STATE_HOME`, `XDG_DATA_HOME`, `OPENCODE_DB` paths. Defaults are `job-service/{config,state,data,jobs.db}` under the bridge folder. `BRIDGE_JOB_CONFIG_DIR` overrides the generated config location. |
+| `env` | Absolute `OPENCODE_CONFIG_DIR`, `XDG_STATE_HOME`, `XDG_DATA_HOME`, `OPENCODE_DB` paths. Defaults are `job-service/{config,state,data,jobs.db}` under the bridge folder. `WORKERS_OPENCODE_CONFIG_DIR` overrides the generated config location. |
 | `registration` | `<XDG_STATE_HOME>/opencode/service.json`, written by OpenCode. Contains private endpoint authentication; never display it. |
 | `address` | Last observed healthy worker URL, or `null`. It is a hint, not proof of liveness. |
 | `sourceConfig`, `workers` | Paths to the **editable** personal config directory and the bridge workers file. |
@@ -187,19 +190,19 @@ No personal OpenCode service restart is needed.
 
 For an OpenCode worker the bridge reads the agent's model and its effort levels from OpenCode
 (`opencode api model.list` / `agent.list`, cached per project folder), so `effort` is checked per model and a wrong
-level is refused with the valid ones. `OPENCODE_MODEL_EXCLUDE` and the blocklist file still switch a model off for
+level is refused with the valid ones. `WORKERS_OPENCODE_MODEL_EXCLUDE` and the blocklist file still switch a model off for
 every worker that would run on it.
 
 ### Waiting
 
 A wait is one tool call, and a tool call that is waiting costs nothing; each repeated call costs one model request,
-with the whole conversation read again. `opencode_result` therefore waits as long as it safely can:
+with the whole conversation read again. `result` therefore waits as long as it safely can:
 
 - **50 seconds by default.** The Claude desktop app gives up on a tool call after about 60 seconds and then closes
   the server, which cancels every job that server runs. Version 3.0.0 waited up to 25 minutes in Claude Code and lost
   jobs that way in the desktop app; 3.0.1 took that back.
-- **`OPENCODE_WAIT_SECONDS`** sets a longer wait where the client allows it. In the Claude Code CLI a 154-second
-  wait was tried and worked. Set it in the server's registration (`claude mcp add -e OPENCODE_WAIT_SECONDS=1500 …`)
+- **`WORKERS_WAIT_SECONDS`** sets a longer wait where the client allows it. In the Claude Code CLI a 154-second
+  wait was tried and worked. Set it in the server's registration (`claude mcp add -e WORKERS_WAIT_SECONDS=1500 …`)
   only for a client you have tried it in.
 - `wait_seconds: 0` in a call only looks.
 
@@ -209,17 +212,17 @@ delivered without having been read; the next call returns it.
 
 ### Jobs as background tasks (no waiting at all)
 
-With `OPENCODE_TASKS=1` in the server's registration (`claude mcp add opencode -e OPENCODE_TASKS=1 -- node …`) the
+With `WORKERS_TASKS=1` in the server's registration (`claude mcp add workers -e WORKERS_TASKS=1 -- node …`) the
 server also speaks MCP protocol 2026-07-28 with the tasks extension. Claude Code asks for that protocol first and
 falls back to the older one when a server does not know it, so without the switch nothing changes.
 
-With it, `opencode_run` returns at once as a task. Claude Code looks at the task by itself and hands the session the
+With it, `run` returns at once as a task. Claude Code looks at the task by itself and hands the session the
 job's reply when the job has ended, also when the session was idle. No call is held open and the model spends no
 request on waiting. A job that timed out, failed or was cancelled arrives the same way, as its usual summary.
-`opencode_result` stays for a look at a running job.
+`result` stays for a look at a running job.
 
 Tried in the Claude Code CLI 2.1.332 (interactive). Claude Code's documentation says tasks need an interactive
-session, and in the desktop app version 2.1.331 or later; `claude -p` gets the plain reply. `opencode_list` says
+session, and in the desktop app version 2.1.331 or later; `claude -p` gets the plain reply. `list` says
 what the client of that server offered ("MCP tasks offered"), and `clients.jsonl` in the state folder keeps it.
 
 ### When OpenCode's service drops a job
@@ -241,7 +244,7 @@ to the background before ending its turn. Both runtimes keep such a job going by
 turn with a `background_wait` event and waits, and Claude Code (`claude -p`) reports its tasks in
 `background_tasks_changed` and stays up after its result. When the command ends, its result starts the session's
 next turn, which finishes the task. The bridge reads those two events, so the job is not killed while the build
-runs; `opencode_result` and `opencode_list` show it as `in flight: background shell "…"`. Before 3.6.0 such jobs
+runs; `result` and `list` show it as `in flight: background shell "…"`. Before 3.6.0 such jobs
 were ended after 20 minutes with "no tool call in flight", although their runtime was still waiting for the build.
 
 The bridge does not continue a session itself: the runtime already does it, and a second prompt would race with
@@ -250,8 +253,8 @@ before. Give a job whose builds can stay silent for longer a larger `tool_idle_s
 
 ## Claude Code workers
 
-A worker with `runs: "claude"` runs Claude Code's own CLI (`claude -p`) through the same jobs: `opencode_result`,
-`opencode_cancel`, the shared limits, and `session` to continue.
+A worker with `runs: "claude"` runs Claude Code's own CLI (`claude -p`) through the same jobs: `result`,
+`cancel`, the shared limits, and `session` to continue.
 
 - It runs on your Claude plan with Claude Code's full toolset and your CLAUDE.md files, but loads no MCP servers
   (`--strict-mcp-config`), so a worker can't start this bridge again.
@@ -265,13 +268,13 @@ A worker with `runs: "claude"` runs Claude Code's own CLI (`claude -p`) through 
   command that may take over 10 minutes with `run_in_background` and a long enough timeout: Claude Code moves a
   foreground call to the background after 10 minutes and stops it there later, which lost cold builds.
 - The calling session's `CLAUDE_*` environment variables are not passed on, so the worker is a separate session.
-- Set `OPENCODE_CLAUDE=0` to switch these workers off (it holds even where `CLAUDE_EXE` is set), or `CLAUDE_EXE`
+- Set `WORKERS_CLAUDE=0` to switch these workers off (it holds even where `CLAUDE_EXE` is set), or `CLAUDE_EXE`
   when `claude` isn't found.
 
 ## Codex workers
 
 Since **3.7.0** a worker with `runs: "codex"` runs OpenAI's [Codex CLI](https://developers.openai.com/codex/cli)
-(`codex exec --json`) through the same jobs: `opencode_result`, `opencode_cancel`, the shared limits, and `session`
+(`codex exec --json`) through the same jobs: `result`, `cancel`, the shared limits, and `session`
 to continue (`codex exec resume`).
 
 ```json
@@ -295,8 +298,8 @@ to continue (`codex exec resume`).
 - The calling session's `CLAUDE_*` and `ANTHROPIC_*` variables and the keys the bridge keeps for OpenCode's
   providers are not passed on; `OPENAI_API_KEY` is, since Codex may sign in with it.
 - Do not register this bridge as an MCP server in Codex: a Codex worker would start it again. Since **3.8.1** such
-  a copy refuses `opencode_run` (see "A worker does not hand work on"), but it is still started for nothing.
-- Set `OPENCODE_CODEX=0` to switch these workers off (it holds even where `CODEX_EXE` is set), or `CODEX_EXE` when
+  a copy refuses `run` (see "A worker does not hand work on"), but it is still started for nothing.
+- Set `WORKERS_CODEX=0` to switch these workers off (it holds even where `CODEX_EXE` is set), or `CODEX_EXE` when
   `codex` isn't found (on Windows an npm install is a `.cmd` shim, which can't be started directly: name the real
   `codex.exe`).
 
@@ -304,12 +307,12 @@ to continue (`codex exec resume`).
 
 A worker whose own MCP configuration lists this bridge starts a second copy of it, and through that copy could
 run workers from inside a job. Claude Code workers load no MCP servers, so they never do. For the others, since
-**3.8.1** a copy that was started under a worker refuses `opencode_run` and says why; `opencode_result`,
-`opencode_list` and `opencode_cancel` still work there. The copy knows in two ways: every worker's process carries
-`OPENCODE_BRIDGE_WORKER` (its job id) in its environment, and so does the worker service; and because Codex hands
+**3.8.1** a copy that was started under a worker refuses `run` and says why; `result`,
+`list` and `cancel` still work there. The copy knows in two ways: every worker's process carries
+`WORKERS_INSIDE_WORKER` (its job id) in its environment, and so does the worker service; and because Codex hands
 an MCP server only a few system variables, the copy also looks for a running job's process among its own parent
 processes (the two share the state folder). An OpenCode worker in personal-service mode (`magicContextInJobs`)
-runs in your own OpenCode service, which carries no mark: there the rule is yours to keep. `OPENCODE_ALLOW_NESTED=1`
+runs in your own OpenCode service, which carries no mark: there the rule is yours to keep. `WORKERS_ALLOW_NESTED=1`
 in the copy's registration lifts the refusal.
 
 ## Install or update in one step
@@ -317,13 +320,13 @@ in the copy's registration lifts the refusal.
 Windows (PowerShell):
 
 ```powershell
-irm https://raw.githubusercontent.com/Kaan88/claude-flash-bridge/main/setup.ps1 | iex
+irm https://raw.githubusercontent.com/Kaan88/claude-workers/main/setup.ps1 | iex
 ```
 
 macOS / Linux:
 
 ```sh
-curl -fsSL https://raw.githubusercontent.com/Kaan88/claude-flash-bridge/main/setup.sh | bash
+curl -fsSL https://raw.githubusercontent.com/Kaan88/claude-workers/main/setup.sh | bash
 ```
 
 The same command installs and updates. It runs the current `main` of this repository and the vendors' own
@@ -333,14 +336,15 @@ repository and read `setup.ps1` / `setup.sh` first if that matters to you ("Inst
 1. installs what is missing: Node.js (winget on Windows, Homebrew on macOS), Git (Windows; otherwise the repo
    comes as an archive), Claude Code (its official installer), OpenCode (`npm i -g @opencode/cli`) and the Codex CLI (winget `OpenAI.Codex` on Windows, `npm i -g @openai/codex` elsewhere; optional: a failure only leaves Codex workers unavailable, and it still needs `codex login` once);
 2. uses the bridge that is already installed: the copy Claude Code or Claude Desktop is registered with,
-   wherever it lives, otherwise `~/.claude/mcp-servers/opencode-agent`. A git clone gets a fast-forward
+   wherever it lives, otherwise `~/.claude/mcp-servers/workers`. A git clone gets a fast-forward
    `git pull` (skipped with a warning if it has local changes or there's no network); any other copy is used as
    it is. Only when there is no bridge is this repo installed there;
 3. asks for a DeepSeek API key only when the selected worker profile has none: it runs `opencode auth login deepseek` in that profile, so the key
    goes straight into OpenCode's own store and never through the script, a file or the command line;
-4. runs `node install.mjs` (below).
+4. runs `node install.mjs` (below), which first moves an installation from before 4.0.0 to the new names
+   ([Renamed in 4.0.0](#renamed-in-400)): the bridge then goes into the new folder and the old one is removed.
 
-Anything already installed is left as it is. Set `FLASH_BRIDGE_UPGRADE=1` (`$env:FLASH_BRIDGE_UPGRADE = "1"`)
+Anything already installed is left as it is. Set `WORKERS_UPGRADE=1` (`$env:WORKERS_UPGRADE = "1"`)
 to also upgrade OpenCode to its latest release.
 
 ## Install by hand
@@ -348,62 +352,181 @@ to also upgrade OpenCode to its latest release.
 Needs Node 18+, OpenCode (worker service verified with v2.4.1), and Claude Code and/or Claude Desktop.
 
 1. Install OpenCode.
-2. Clone this repo to `~/.claude/mcp-servers/opencode-agent`.
+2. Clone this repo to `~/.claude/mcp-servers/workers`.
 3. Run `node install.mjs` in that folder. It:
-   - adds the `deepseek-flash` agent (asks before edits and shell commands) to `~/.config/opencode/opencode.json` and removes the old `deepseek-flash-ro`,
-   - removes the server's old name, `deepseek-flash`, wherever Claude Code holds it: user scope, and local scope
-     in every project of `~/.claude.json` (a project's own `.mcp.json` file is left alone: remove it there by hand),
-   - registers the server in Claude Code (user scope) without time-limit settings, so every client uses the server's own defaults (it sets `OPENCODE_EXE` only when OpenCode isn't on PATH),
+   - first moves an installation from before 4.0.0 to the new names, or refuses, changing nothing, while it is
+     in use ([Renamed in 4.0.0](#renamed-in-400)),
+   - removes the server's old names, `opencode` and `deepseek-flash`, wherever Claude Code holds them: user scope, and local scope
+     in every project of `~/.claude.json` (a project's own `.mcp.json` file is left alone: rename it there by hand),
+   - registers the server as `workers` in Claude Code (user scope; in every account of `claudeAccounts`), keeping the variables its entry already has and without time-limit settings, so every client uses the server's own defaults (it sets `OPENCODE_EXE` only when OpenCode isn't on PATH),
    - adds it to Claude Desktop's `claude_desktop_config.json`,
+   - adds the `deepseek-flash` agent (asks before edits and shell commands) to `~/.config/opencode/opencode.json` and removes the old `deepseek-flash-ro`,
    - sets `MCP_TOOL_TIMEOUT=1800000` in `~/.claude/settings.json` (a safety net),
-   - backs up every registration/config file it changes (`.bak-<time>`) and checks for PONG if DeepSeek is signed in.
+   - backs up every registration/config file it changes (`.bak-<time>`; a file that is already as it should be is not written) and checks for PONG if DeepSeek is signed in.
    Sign in in Studio › Workers or run `node bridge-auth.mjs login deepseek` from the install folder.
 4. Restart Claude Code / the desktop app.
 
 ## Updating sessions that are already open
 
 Each session runs its own copy of the server. After changing `server.mjs`: in a session type `/mcp`, pick
-**opencode**, then **Reconnect**, or quit and reopen the app (conversations stay).
+**workers**, then **Reconnect**, or quit and reopen the app (conversations stay).
 
 ## Settings (environment variables)
 
 | Variable | Default | |
 |---|---|---|
 | `OPENCODE_EXE` | found on PATH | full path to `opencode.exe` when it's not on PATH |
-| `OPENCODE_AGENT` | `deepseek-flash` | agent for edit jobs |
-| `OPENCODE_READONLY_AGENT` | `<agent>-ro` | agent for read-only jobs |
-| `OPENCODE_MODEL` | `deepseek/deepseek-flash` | model used for the `effort` variants |
-| `OPENCODE_TIMEOUT_MS` | 60 min | default wall-clock limit per job; normally left unset (pass `timeout_seconds` per job instead, max 4 h) |
-| `OPENCODE_IDLE_MS` | 20 min | default limit without any output while no tool call is in flight and no background command runs (`idle_seconds` overrides) |
-| `OPENCODE_TOOL_IDLE_SECONDS` | 2700 (45 min) | default limit without any output while a tool call is in flight or a background command the worker started still runs (`tool_idle_seconds` overrides) |
-| `OPENCODE_PROBE_MS` | 30000 | how often a silent OpenCode job is asked which tool call is running |
-| `OPENCODE_MAX_CONCURRENT` | 10 | jobs running at once on this machine, all sessions together |
-| `OPENCODE_LOCAL_CONCURRENT` | 6 | jobs running at once on one local model |
+| `WORKERS_OPENCODE_AGENT` | `deepseek-flash` | agent for edit jobs |
+| `WORKERS_OPENCODE_READONLY_AGENT` | `<agent>-ro` | agent for read-only jobs |
+| `WORKERS_OPENCODE_MODEL` | `deepseek/deepseek-flash` | model used for the `effort` variants |
+| `WORKERS_TIMEOUT_MS` | 60 min | default wall-clock limit per job; normally left unset (pass `timeout_seconds` per job instead, max 4 h) |
+| `WORKERS_IDLE_MS` | 20 min | default limit without any output while no tool call is in flight and no background command runs (`idle_seconds` overrides) |
+| `WORKERS_TOOL_IDLE_SECONDS` | 2700 (45 min) | default limit without any output while a tool call is in flight or a background command the worker started still runs (`tool_idle_seconds` overrides) |
+| `WORKERS_OPENCODE_PROBE_MS` | 30000 | how often a silent OpenCode job is asked which tool call is running |
+| `WORKERS_MAX_CONCURRENT` | 10 | jobs running at once on this machine, all sessions together |
+| `WORKERS_LOCAL_CONCURRENT` | 6 | jobs running at once on one local model |
 | `CLAUDE_EXE` | found on PATH or in `~/.local/bin` | Claude Code CLI for workers that run Claude Code |
-| `OPENCODE_CLAUDE` | on | `0` switches off the workers that run Claude Code, also where `CLAUDE_EXE` is set |
+| `WORKERS_CLAUDE` | on | `0` switches off the workers that run Claude Code, also where `CLAUDE_EXE` is set |
 | `CODEX_EXE` | found on PATH or in Codex's install folder | Codex CLI for workers that run Codex |
-| `OPENCODE_CODEX` | on | `0` switches off the workers that run Codex, also where `CODEX_EXE` is set |
-| `OPENCODE_ALLOW_NESTED` | off | `1`: a copy of the bridge started under a worker may run workers (see "A worker does not hand work on") |
+| `WORKERS_CODEX` | on | `0` switches off the workers that run Codex, also where `CODEX_EXE` is set |
+| `WORKERS_ALLOW_NESTED` | off | `1`: a copy of the bridge started under a worker may run workers (see "A worker does not hand work on") |
 | `CODEX_HOME` | `~/.codex` | Codex's own folder; the bridge reads only the images a job generated from it |
-| `OPENCODE_MAX_REPLY_CHARS` | 20000 | cap on any reply (at least 2000) |
-| `OPENCODE_INCLUDE_FREE` | off | `1` lists OpenCode's own free models too |
-| `OPENCODE_KEEP_OLD_MODELS` | off | `1` lists older versions of each model line too |
-| `OPENCODE_MODEL_EXCLUDE` | none | regex on `provider/id`: those models are left out of the tool description **and refused** when a job asks for them (by name, by alias or through an agent's own model), e.g. `deepseek-v4-pro` or `-(flex|ultrafast)$`. Fixed at start; for a switch you can flip while sessions run, use the blocklist file below |
-| `OPENCODE_BLOCKLIST` | `~/.config/opencode-bridge/blocked-models.json` | `{"blocked": ["deepseek/deepseek-v4-pro"]}`: exact `provider/id` names, refused like the regex above but read again on every call, so editing the file takes effect at once in every running session, with no restart. A missing or broken file blocks nothing |
-| `OPENCODE_STATE_DIR` | `<tmp>/opencode-agent` | job state and raw logs, shared by every server copy; made again if something deletes it while a server runs |
-| `OPENCODE_KEEP_DAYS` | 3 | job files older than this are deleted when a server starts; 0 keeps them all |
-| `BRIDGE_WORKERS_FILE` | `~/.config/opencode-bridge/workers.json` | the worker list |
-| `CLAUDE_WORKERS_FILE` | `~/.claude/claude-workers.json` | the older Claude workers file, read only while the worker list does not exist |
-| `OPENCODE_WAIT_SECONDS` | 50 | how long one `opencode_result` call may wait; raise it only for a client that keeps a long call open |
-| `OPENCODE_TASKS` | off | `1`: jobs run as MCP background tasks where the client offers them (see "Jobs as background tasks") |
-| `OPENCODE_RESUMES` | 2 | how often a job whose connection OpenCode's service dropped is carried on in its session; 0 switches it off |
-| `OPENCODE_ALLOW_ANY` | off | `1`: no worker list; any OpenCode agent or model can be asked for with `agent` and `model`, as before 3.0 |
+| `WORKERS_MAX_REPLY_CHARS` | 20000 | cap on any reply (at least 2000) |
+| `WORKERS_OPENCODE_INCLUDE_FREE` | off | `1` lists OpenCode's own free models too |
+| `WORKERS_OPENCODE_KEEP_OLD_MODELS` | off | `1` lists older versions of each model line too |
+| `WORKERS_OPENCODE_MODEL_EXCLUDE` | none | regex on `provider/id`: those models are left out of the tool description **and refused** when a job asks for them (by name, by alias or through an agent's own model), e.g. `deepseek-v4-pro` or `-(flex|ultrafast)$`. Fixed at start; for a switch you can flip while sessions run, use the blocklist file below |
+| `WORKERS_OPENCODE_BLOCKLIST` | `~/.config/claude-workers/blocked-models.json` | `{"blocked": ["deepseek/deepseek-v4-pro"]}`: exact `provider/id` names, refused like the regex above but read again on every call, so editing the file takes effect at once in every running session, with no restart. A missing or broken file blocks nothing |
+| `WORKERS_STATE_DIR` | `<tmp>/claude-workers` | job state and raw logs, shared by every server copy; made again if something deletes it while a server runs |
+| `WORKERS_KEEP_DAYS` | 3 | job files older than this are deleted when a server starts; 0 keeps them all |
+| `WORKERS_FILE` | `~/.config/claude-workers/workers.json` | the worker list |
+| `WORKERS_HOME` | `~/.config/claude-workers` | the settings folder: the worker list, `job-service.json` and the worker service's own files |
+| `WORKERS_CLAUDE_FILE` | `~/.claude/claude-workers.json` | the older Claude workers file, read only while the worker list does not exist |
+| `WORKERS_WAIT_SECONDS` | 50 | how long one `result` call may wait; raise it only for a client that keeps a long call open |
+| `WORKERS_TASKS` | off | `1`: jobs run as MCP background tasks where the client offers them (see "Jobs as background tasks") |
+| `WORKERS_OPENCODE_RESUMES` | 2 | how often a job whose connection OpenCode's service dropped is carried on in its session; 0 switches it off |
+| `WORKERS_ALLOW_ANY` | off | `1`: no worker list; any OpenCode agent or model can be asked for with `agent` and `model`, as before 3.0 |
 
 A number that is no number (a typo) falls back to the default.
 
+## Renamed in 4.0.0
+
+Until 4.0.0 this was the "OpenCode bridge" (repository `claude-flash-bridge`), registered in Claude as `opencode`.
+Since Claude Code and Codex became workers too, the names said the wrong thing. 4.0.0 renames everything at once and
+keeps no old name alive: the server does not answer to the old tool names, read the old variables or look in the
+old folders. **Run the setup once** ("Install or update in one step", or `node install.mjs`); it moves an existing
+installation, as described under "What the setup moves" below.
+
+| What | Before | Since 4.0.0 |
+|---|---|---|
+| Repository | `Kaan88/claude-flash-bridge` | `Kaan88/claude-workers` |
+| MCP server, as Claude registers it | `opencode` (before that `deepseek-flash`) | `workers` |
+| `serverInfo` name | `opencode-agent` | `claude-workers` |
+| Tools | `opencode_run`, `opencode_result`, `opencode_cancel`, `opencode_list` | `run`, `result`, `cancel`, `list` |
+| Tools as Claude names them | `mcp__opencode__opencode_run`, … | `mcp__workers__run`, `mcp__workers__result`, `mcp__workers__cancel`, `mcp__workers__list` |
+| Settings folder | `~/.config/opencode-bridge` | `~/.config/claude-workers` |
+| Install folder | `~/.claude/mcp-servers/opencode-agent` | `~/.claude/mcp-servers/workers` |
+| Job state folder | `<tmp>/opencode-agent` | `<tmp>/claude-workers` |
+| Desktop app | `OpenCodeConfigStudio.exe`, identifier `app.opencode-config-studio`, package `opencode-config-studio` | `WorkersStudio.exe`, `app.workers-studio`, `workers-studio` |
+
+Unchanged: `workers.json` and its keys, `job-service.json` and its fields, job ids (`job_…`), the worker kinds
+(`opencode`, `claude`, `codex`), the tools' parameters, the names of the server's files (`bridge-auth.mjs` too).
+
+### Variables
+
+Every variable that configures the bridge now begins with `WORKERS_`, and those that concern OpenCode workers only
+with `WORKERS_OPENCODE_`. The old names are not read any more.
+
+| Before | Since 4.0.0 |
+|---|---|
+| `OPENCODE_TASKS` | `WORKERS_TASKS` |
+| `OPENCODE_WAIT_SECONDS` | `WORKERS_WAIT_SECONDS` |
+| `OPENCODE_STATE_DIR` | `WORKERS_STATE_DIR` |
+| `OPENCODE_KEEP_DAYS` | `WORKERS_KEEP_DAYS` |
+| `OPENCODE_MAX_CONCURRENT` | `WORKERS_MAX_CONCURRENT` |
+| `OPENCODE_LOCAL_CONCURRENT` | `WORKERS_LOCAL_CONCURRENT` |
+| `OPENCODE_TIMEOUT_MS` | `WORKERS_TIMEOUT_MS` |
+| `OPENCODE_IDLE_MS` | `WORKERS_IDLE_MS` |
+| `OPENCODE_TOOL_IDLE_SECONDS` | `WORKERS_TOOL_IDLE_SECONDS` |
+| `OPENCODE_MAX_REPLY_CHARS` | `WORKERS_MAX_REPLY_CHARS` |
+| `OPENCODE_PROGRESS_MS` | `WORKERS_PROGRESS_MS` |
+| `OPENCODE_TASK_POLL_MS` | `WORKERS_TASK_POLL_MS` |
+| `OPENCODE_LOOK_AGAIN_MS` | `WORKERS_LOOK_AGAIN_MS` |
+| `OPENCODE_SHUTDOWN_MS` | `WORKERS_SHUTDOWN_MS` |
+| `OPENCODE_ALLOW_ANY` | `WORKERS_ALLOW_ANY` |
+| `OPENCODE_ALLOW_NESTED` | `WORKERS_ALLOW_NESTED` |
+| `OPENCODE_BRIDGE_WORKER` | `WORKERS_INSIDE_WORKER` |
+| `OPENCODE_BRIDGE_NO_MAIN` | `WORKERS_NO_MAIN` |
+| `OPENCODE_CLAUDE` | `WORKERS_CLAUDE` |
+| `OPENCODE_CODEX` | `WORKERS_CODEX` |
+| `BRIDGE_WORKERS_FILE` | `WORKERS_FILE` |
+| `CLAUDE_WORKERS_FILE` | `WORKERS_CLAUDE_FILE` |
+| `BRIDGE_JOB_HOME` | `WORKERS_HOME` |
+| `FLASH_BRIDGE_UPGRADE` | `WORKERS_UPGRADE` |
+| `OPENCODE_AGENT` | `WORKERS_OPENCODE_AGENT` |
+| `OPENCODE_READONLY_AGENT` | `WORKERS_OPENCODE_READONLY_AGENT` |
+| `OPENCODE_MODEL` | `WORKERS_OPENCODE_MODEL` |
+| `OPENCODE_MODEL_EXCLUDE` | `WORKERS_OPENCODE_MODEL_EXCLUDE` |
+| `OPENCODE_BLOCKLIST` | `WORKERS_OPENCODE_BLOCKLIST` |
+| `OPENCODE_INCLUDE_FREE` | `WORKERS_OPENCODE_INCLUDE_FREE` |
+| `OPENCODE_KEEP_OLD_MODELS` | `WORKERS_OPENCODE_KEEP_OLD_MODELS` |
+| `OPENCODE_PROBE_MS` | `WORKERS_OPENCODE_PROBE_MS` |
+| `OPENCODE_RESUMES` | `WORKERS_OPENCODE_RESUMES` |
+| `OPENCODE_RESUME_WAIT_MS` | `WORKERS_OPENCODE_RESUME_WAIT_MS` |
+| `BRIDGE_JOB_CONFIG_DIR` | `WORKERS_OPENCODE_CONFIG_DIR` |
+| `BRIDGE_SERVICE_IDLE_MS` | `WORKERS_OPENCODE_SERVICE_IDLE_MS` |
+| `BRIDGE_SERVICE_HUNG_MS` | `WORKERS_OPENCODE_SERVICE_HUNG_MS` |
+| `BRIDGE_STANDALONE_CHAIN_MS` | `WORKERS_OPENCODE_STANDALONE_CHAIN_MS` |
+| `BRIDGE_PROVIDER_<hash>` (made by the bridge for the worker service, never set by hand) | `WORKERS_PROVIDER_<hash>` |
+
+These keep their names, because they are OpenCode's, Claude Code's or Codex's own, or only say where one of those
+is: `OPENCODE_EXE`, `OPENCODE_CONFIG_DIR`, `OPENCODE_DB`, `OPENCODE_PASSWORD`, `OPENCODE_SERVER_PASSWORD`,
+`OPENCODE_SERVICE_FILE` (where OpenCode's own service keeps its registration), `XDG_CONFIG_HOME`,
+`XDG_STATE_HOME`, `XDG_DATA_HOME`, `CLAUDE_EXE`, `CLAUDE_CONFIG_DIR`, `CODEX_EXE`, `CODEX_HOME`; and Studio's
+`OPENCODE_GUI_CONFIG` and `STUDIO_WORKER_AUTH_HELPER`. New: `WORKERS_MIGRATE_FORCE` (below).
+
+### What the setup moves
+
+`install.mjs`, which the setup scripts and Studio's install button run, migrates an installation from before 4.0.0
+before it does anything else. It can be run again: what is already moved is left as it is, and a file is written
+only when its content changes.
+
+1. **It refuses while the old installation is in use**, and changes nothing: its worker service or the service's
+   supervisor is running, a job or sign-in holds its worker profile, or a job in its state folder is queued or
+   running and that job's server is alive. Let the jobs finish (or cancel them), close the Claude sessions that
+   use the old server, wait for the worker service to stop (ten minutes after the last job) and run the setup
+   again. `WORKERS_MIGRATE_FORCE=1` goes on anyway; jobs still running are then lost.
+2. **Settings.** `~/.config/opencode-bridge` is moved to `~/.config/claude-workers` (renamed in place on the same
+   volume): the worker list, the worker service's config, state, history and sign-ins. Paths into the old folders
+   that its JSON files hold are rewritten; the databases are not edited. If both folders exist, neither is touched
+   and the setup says so: compare them and delete the old one.
+3. **Install folder.** The setup scripts install into `~/.claude/mcp-servers/workers` (a bridge registered
+   somewhere else, such as a clone of your own, stays where it is). `~/.claude/mcp-servers/opencode-agent` is
+   removed, unless a process still runs from it or it is a git clone with changes of yours; the setup says which.
+4. **Registrations.** The entries `opencode` and `deepseek-flash` are removed from Claude Code (user scope and
+   every project's local scope) and from Claude Desktop, and `workers` is registered for the new folder with the
+   old entry's variables under their new names. This is done in the configuration file of every Claude account:
+   the standard `~/.claude.json` and the `.claude.json` in each folder of `claudeAccounts`. A project that had
+   switched the server off keeps it switched off. A project entry's own variables are not carried over; the setup
+   names them. A project's `.mcp.json` is left alone and reported.
+5. **Permission rules.** In each account's `settings.json` and `settings.local.json`,
+   `mcp__opencode__opencode_run` becomes `mcp__workers__run` (and so on, also `mcp__opencode` alone and
+   `mcp__opencode__*`), in permission rules, hook matchers and any other string, after a backup
+   (`.bak-<time>`); nothing else in the file changes. Your prose is not edited: lines of `CLAUDE.md`, agents,
+   commands, rules and skills that name the old tools are listed, and so are a project's own `CLAUDE.md` and
+   `.claude/settings*.json`. Edit those by hand (the [working-mode prompt](WORKING-MODE.md) changed too).
+6. **A summary** of what was moved, changed and left, and what is left for you: restart every Claude Code session
+   and fully quit and reopen Claude Desktop. A session that is still open keeps the old server until then.
+
+A 4.0.0 server on an installation that was not migrated (the old settings folder is there, the new one is not)
+reads nothing from the old folder: `list` says that the setup has to run, and `run` is refused with the same words.
+Workers Studio says so on its Bridge page and saves no worker list until then.
+
+Not moved: the job records in `<tmp>/opencode-agent` (a continued `session` is no longer led back to the worker
+that started it: name the worker), and Studio's window state, which belonged to the old app identifier.
+
 ## Tests
 
-`node test/test.mjs` (no dependencies, about five minutes; it also runs `test/coordination.mjs`). It checks the rules on their own (queue places, idle
+`node test/test.mjs` (no dependencies, about five minutes; it also runs `test/coordination.mjs` and `test/migrate.mjs`, the migration against homes made for the test). It checks the rules on their own (queue places, idle
 limits, the stats line) and then drives the server over MCP stdio against `test/fake-opencode.mjs`, a stand-in
 for the `opencode` and `codex` executables, so no model is called. Run it on a machine that is not busy: several
 tests time the start of the worker service.

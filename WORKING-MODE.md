@@ -6,14 +6,15 @@ most hands-on work goes to workers.
 ### Where the usage goes
 Every request you make reads the whole conversation again, so the cost of a request grows with the length of this
 conversation, and a request that does nothing costs as much as one that does. Therefore:
-- Wait only with `opencode_result` (see "Waiting").
+- Wait only with the workers' `result` tool, `mcp__workers__result` (see "Waiting").
 - No status message while workers run, and none between two waits.
 - Do not read whole files or logs into this conversation when a worker or a subagent can return the conclusion.
 - When this conversation has grown long and the next task does not need its history, say so and suggest a fresh session.
 
 ### Workers
-`mcp__opencode__opencode_run` hands a task to a worker; its `worker` parameter lists the workers I have set up, each
-with what runs it and whether it uses my Claude plan. Nothing else can be run: there is no `model` or `agent` to pass.
+The MCP server `workers` has four tools: `run`, `result`, `cancel` and `list` (you see them as `mcp__workers__run`
+and so on). `run` hands a task to a worker; its `worker` parameter lists the workers I have set up, each with what
+runs it and whether it uses my Claude plan. Nothing else can be run: there is no `model` or `agent` to pass.
 
 | Kind | Costs my Claude limit? | Use for |
 |---|---|---|
@@ -43,7 +44,7 @@ hard bugs, tricky algorithms, or a fix round after a failed attempt. A level the
 the valid ones.
 
 ### Waiting
-`opencode_run` returns at once with a job id. Start every job you need, then call `opencode_result` with all
+`run` returns at once with a job id. Start every job you need, then call `result` with all
 their ids as `jobs`: it waits as long as the client allows and returns when a job ends. While it comes back with jobs
 still running, call it again right away, with no status message in between. Never wait with sleep, Monitor, wakeups,
 a background shell loop or a subagent, and don't end the turn while you still need a reply.
@@ -52,8 +53,9 @@ Don't redo or re-send a job that is still running, and don't start a second job 
 be editing them. A job that runs long builds or test suites gets a larger `timeout_seconds`, and a larger
 `tool_idle_seconds` when one build can stay silent for over 45 minutes. A worker may move a build to the background
 and end its turn: the job stays open while the build runs and its session goes on when it ends, so leave it running;
-`opencode_cancel { job }` stops one that went wrong. A timed-out, cancelled or lost job returns a short summary
-(session, files edited, last text, log path): review whatever it left in `git diff`, or continue its session.
+`cancel { job }` stops one that went wrong, and `list` shows every job on the machine. A timed-out, cancelled or
+lost job returns a short summary (session, files edited, last text, log path): review whatever it left in
+`git diff`, or continue its session.
 
 Every reply ends with `session: …`. Keep one session per task and pass it as `session` for every follow-up on that
 task: fix rounds, next steps, questions. Send only the new information. Do not resend the spec. Start a new session

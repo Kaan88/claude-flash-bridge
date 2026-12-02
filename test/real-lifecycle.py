@@ -30,7 +30,7 @@ def wait(check, timeout=40):
 
 def exercise(old, job_kill=False):
     base=pathlib.Path(tempfile.mkdtemp(prefix="bridge-tree-"))
-    env={k:v for k,v in os.environ.items() if not k.startswith(("BRIDGE_", "OPENCODE_", "XDG_")) and not any(s in k for s in ("KEY","TOKEN","PASSWORD"))}
+    env={k:v for k,v in os.environ.items() if not k.startswith(("WORKERS_", "OPENCODE_", "XDG_")) and not any(s in k for s in ("KEY","TOKEN","PASSWORD"))}
     for k in ["USERPROFILE","HOME","XDG_DATA_HOME","XDG_STATE_HOME","XDG_CONFIG_HOME","XDG_CACHE_HOME","OPENCODE_CONFIG_DIR","WORKERS_HOME"]:
         (base/k).mkdir()
         env[k]=str(base/k)

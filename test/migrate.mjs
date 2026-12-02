@@ -124,6 +124,25 @@ await test("the name table: tools with and without the server, other servers lef
   assert.equal(repath(`${from.replaceAll("\\", "/")}/x`, pairs), `${to.replaceAll("\\", "/")}/x`);
 });
 
+await test("the server's files hold no old name, and the README's table is the migration's table", () => {
+  const root = new URL("../", import.meta.url);
+  const text = (name) => readFileSync(new URL(name, root), "utf8");
+  const old = new RegExp(`\\b(${[...Object.keys(VARIABLES), ...Object.keys(TOOLS)].join("|")})\\b|mcp__opencode|BRIDGE_|opencode-agent|claude-flash-bridge`);
+  for (const file of ["server.mjs", "job-service.mjs", "process-identity.mjs", "bridge-auth.mjs", "supervisor.mjs"]) {
+    const lines = text(file).split("\n");
+    lines.forEach((line, i) => assert.doesNotMatch(line, old, `${file}:${i + 1}`));
+    // the one mention of the old settings folder is the notice in job-service.mjs, which only looks whether it is there
+    const folder = lines.filter((l) => l.includes("opencode-bridge")).length;
+    assert.equal(folder, file === "job-service.mjs" ? 2 : 0, `${file} names the old settings folder ${folder} times`);
+    // every variable of the bridge that these files read has a row in the table
+    for (const [name] of text(file).matchAll(/\bWORKERS_[A-Z_]+\b/g))
+      assert.ok(Object.values(VARIABLES).includes(name) || name === "WORKERS_PROVIDER_", `${file}: ${name} is not in the table`);
+  }
+  const readme = text("README.md");
+  for (const [from, to] of Object.entries(VARIABLES)) assert.ok(readme.includes(`| \`${from}\` | \`${to}\` |`), `README: ${from} -> ${to}`);
+  for (const [from, to] of Object.entries(TOOLS)) assert.ok(readme.includes(`\`${from}\``) && readme.includes(`\`mcp__workers__${to}\``), `README: ${from}`);
+});
+
 const full = oldInstallation("full");
 await test("a full old layout is migrated: settings moved, registrations and rules renamed in every account, backups written", async () => {
   const { at, home, work, desktop, project } = full;
@@ -347,6 +366,15 @@ await test("the pieces by themselves: a fresh home, a broken file, a Desktop wit
   write(join(dir, "workers.json"), { claudeAccounts: [standard, join(dir, "acc"), join(dir, "acc"), 7, ""] });
   assert.deepEqual(accountFolders(standard, join(dir, "workers.json")), [standard, join(dir, "acc")]);
   assert.deepEqual(accountFolders(standard, join(dir, "no-workers.json")), [standard]);
+  // a worker list that a registration names (under the variable's old name) is asked for its accounts too
+  const acc = join(dir, "named", "account");
+  write(join(dir, "named", "list.json"), { claudeAccounts: [acc] });
+  write(join(acc, ".claude.json"), { mcpServers: { opencode: { command: "node", args: ["x/server.mjs"] } } });
+  write(join(dir, "named", "home", ".claude.json"), { mcpServers: { opencode: { command: "node", args: ["x/server.mjs"], env: { BRIDGE_WORKERS_FILE: join(dir, "named", "list.json") } } } });
+  const named = await migrate({ home: join(dir, "named", "home"), tmp: join(dir, "named", "tmp"), here: join(dir, "bridge"), node: "n", processes: nobody, stamp: "S" });
+  assert.deepEqual(named.accounts, [join(dir, "named", "home", ".claude"), acc]);
+  assert.deepEqual(Object.keys(read(join(acc, ".claude.json")).mcpServers), ["workers"]);
+  assert.equal(read(join(dir, "named", "home", ".claude.json")).mcpServers.workers.env.WORKERS_FILE, join(dir, "named", "list.json"));
   assert.deepEqual(migratePermissions(join(dir, "acc"), "S"), []);
   assert.deepEqual(findMentions([join(dir, "nothing.md")]), []);
 });

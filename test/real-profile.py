@@ -3,7 +3,7 @@ import base64, http.server, json, os, pathlib, shutil, subprocess, sys, tempfile
 
 exe = shutil.which("opencode.exe") or shutil.which("opencode")
 base = pathlib.Path(tempfile.mkdtemp(prefix="oc-profile-probe-"))
-env = {k: v for k, v in os.environ.items() if not k.startswith(("OPENCODE_", "BRIDGE_", "XDG_")) and not any(s in k for s in ("KEY", "TOKEN", "PASSWORD"))}
+env = {k: v for k, v in os.environ.items() if not k.startswith(("OPENCODE_", "WORKERS_", "XDG_")) and not any(s in k for s in ("KEY", "TOKEN", "PASSWORD"))}
 for k in ["HOME", "USERPROFILE", "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_STATE_HOME", "XDG_DATA_HOME", "OPENCODE_CONFIG_DIR"]:
     p = base / k
     p.mkdir()
