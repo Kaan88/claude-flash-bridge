@@ -1,6 +1,6 @@
 import { execFile, spawn } from "node:child_process";
 import { randomBytes, timingSafeEqual } from "node:crypto";
-import { readFileSync, readdirSync, readlinkSync } from "node:fs";
+import { readFileSync, readdirSync, readlinkSync, statSync } from "node:fs";
 import { createConnection, createServer } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
@@ -129,6 +129,58 @@ export async function ancestors(pid = process.pid) {
     if (!parent || parent === id || out.includes(parent) || !above || (born && above[1] && above[1] > born)) break;
     out.push(parent);
     id = parent;
+  }
+  return out;
+}
+// A process id that answers a signal (EPERM: it is there, and someone else's). It says nothing of whose it is.
+export function alive(pid) {
+  if (!pid) return false;
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (e) {
+    return e.code === "EPERM";
+  }
+}
+// Whether the server a job belongs to is still there. A job names its server's process id (`owner`) and the token
+// (`instance`) that server keeps in <state>/instances/<pid> and touches every few seconds: the id alone may be
+// another program's by now. A job from before the tokens is judged by the id.
+export function instanceAlive(stateDir, s, staleMs, now = Date.now()) {
+  if (!alive(s?.owner)) return false;
+  if (!s.instance) return true;
+  try {
+    const p = join(stateDir, "instances", String(s.owner));
+    return readFileSync(p, "utf8") === s.instance && now - statSync(p).mtimeMs <= staleMs;
+  } catch {
+    return false;
+  }
+}
+// The command line of every process, by id: one listing of the process table. Empty when it can't be read.
+export async function commandLines() {
+  const out = new Map();
+  try {
+    if (win) {
+      const { stdout } = await run(ps, ["-NoProfile","-NonInteractive","-Command",
+        "Get-CimInstance Win32_Process -Property ProcessId,CommandLine | ForEach-Object { '{0} {1}' -f $_.ProcessId,$_.CommandLine }"],
+        { ...opts, timeout: 20000, maxBuffer: 64 * 1024 * 1024 });
+      for (const line of stdout.split(/\r?\n/)) {
+        const m = /^(\d+) (.+)$/.exec(line.trim());
+        if (m) out.set(Number(m[1]), m[2]);
+      }
+    } else if (process.platform === "linux") {
+      for (const id of readdirSync("/proc")) {
+        if (!/^\d+$/.test(id)) continue;
+        try { out.set(Number(id), readFileSync("/proc/" + id + "/cmdline", "utf8").replaceAll("\0", " ").trim()); } catch { /* gone, or not ours to read */ }
+      }
+    } else {
+      const { stdout } = await run("ps", ["-axo", "pid=,command="], { ...opts, maxBuffer: 16 * 1024 * 1024 });
+      for (const line of stdout.split("\n")) {
+        const m = /^(\d+) (.+)$/.exec(line.trim());
+        if (m) out.set(Number(m[1]), m[2]);
+      }
+    }
+  } catch {
+    // nothing can be said
   }
   return out;
 }

@@ -31,11 +31,11 @@ def wait(check, timeout=40):
 def exercise(old, job_kill=False):
     base=pathlib.Path(tempfile.mkdtemp(prefix="bridge-tree-"))
     env={k:v for k,v in os.environ.items() if not k.startswith(("BRIDGE_", "OPENCODE_", "XDG_")) and not any(s in k for s in ("KEY","TOKEN","PASSWORD"))}
-    for k in ["USERPROFILE","HOME","XDG_DATA_HOME","XDG_STATE_HOME","XDG_CONFIG_HOME","XDG_CACHE_HOME","OPENCODE_CONFIG_DIR","BRIDGE_JOB_HOME"]:
+    for k in ["USERPROFILE","HOME","XDG_DATA_HOME","XDG_STATE_HOME","XDG_CONFIG_HOME","XDG_CACHE_HOME","OPENCODE_CONFIG_DIR","WORKERS_HOME"]:
         (base/k).mkdir()
         env[k]=str(base/k)
-    env.update(OPENCODE_DB=str(base/"scratch.db"), OPENCODE_EXE=exe, BRIDGE_SERVICE_IDLE_MS="4000", PWD=str(base))
-    reg=base/"XDG_STATE_HOME"/"opencode"/"service.json" if old else base/"BRIDGE_JOB_HOME"/"job-service"/"state"/"opencode"/"service.json"
+    env.update(OPENCODE_DB=str(base/"scratch.db"), OPENCODE_EXE=exe, WORKERS_OPENCODE_SERVICE_IDLE_MS="4000", PWD=str(base))
+    reg=base/"XDG_STATE_HOME"/"opencode"/"service.json" if old else base/"WORKERS_HOME"/"job-service"/"state"/"opencode"/"service.json"
     code=("import {spawn} from 'node:child_process'; spawn(process.env.OPENCODE_EXE,['serve','--service','--hostname','127.0.0.1','--port','0'],{detached:true,stdio:'ignore'}).unref();" if old else
           f"import {{acquire}} from '{(repo/'job-service.mjs').as_uri()}'; const lease=await acquire(); if (!lease.svc) process.exit(2);")
     p=subprocess.Popen([node,"--input-type=module","-e","await new Promise(ok=>process.stdin.once('data',ok));"+code+"console.log('ready');setInterval(()=>{},10000);"],cwd=base,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE)

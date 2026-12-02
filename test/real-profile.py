@@ -34,7 +34,7 @@ assert ("deepseek" in [r["id"] for r in standalone]) == ("--config-key" not in s
 assert b"deepseek/deepseek-flash" in cli("models","--standalone",stdout=subprocess.PIPE).communicate(timeout=30)[0].splitlines()
 bridge="--bridge" in sys.argv
 if bridge:
-    env.update(BRIDGE_JOB_HOME=str(base/"bridge"),OPENCODE_EXE=exe,BRIDGE_SERVICE_IDLE_MS="2000")
+    env.update(WORKERS_HOME=str(base/"bridge"),OPENCODE_EXE=exe,WORKERS_OPENCODE_SERVICE_IDLE_MS="2000")
     module=(pathlib.Path(__file__).resolve().parents[1]/"job-service.mjs").as_uri()
     code=f"import {{acquire}} from '{module}'; const l=await acquire(); if(!l.svc) process.exit(2);console.log(l.svc.pid);process.stdin.resume();process.stdin.on('end',()=>l.release());"
     holder=subprocess.Popen([shutil.which("node"),"--input-type=module","-e",code],cwd=base,env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE)

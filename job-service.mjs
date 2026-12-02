@@ -22,10 +22,20 @@ export function findOpencode() {
   }
   return exe;
 }
-export const home = resolve(process.env.BRIDGE_JOB_HOME || join(homedir(), ".config", "opencode-bridge"));
+export const home = resolve(process.env.WORKERS_HOME || join(homedir(), ".config", "claude-workers"));
+// Before 4.0.0 the settings folder was ~/.config/opencode-bridge. It is never read here: while it is there and the
+// new one is not, nothing may be started (that would make the new folder, and the setup would then leave the
+// old one where it is), and the caller is told to run the setup, which moves it.
+export function unmigrated() {
+  if (process.env.WORKERS_HOME || existsSync(home)) return "";
+  const old = join(homedir(), ".config", "opencode-bridge");
+  return existsSync(old)
+    ? `This installation has not been migrated to 4.0.0: its settings are still in ${old}, which this version does not read (it uses ${home}). Run the setup once (README, "Install or update in one step", or \`node install.mjs\` in the install folder); it moves the settings, the registrations and the permission rules to the new names. Then restart the Claude sessions.`
+    : "";
+}
 const root = join(home, "job-service");
 export const paths = {
-  OPENCODE_CONFIG_DIR: resolve(process.env.BRIDGE_JOB_CONFIG_DIR || join(root, "config")),
+  OPENCODE_CONFIG_DIR: resolve(process.env.WORKERS_OPENCODE_CONFIG_DIR || join(root, "config")),
   XDG_STATE_HOME: join(root, "state"),
   XDG_DATA_HOME: join(root, "data"), // in particular, never import a legacy auth.json from personal data
   OPENCODE_DB: join(root, "jobs.db"),
@@ -36,7 +46,7 @@ const registration = join(paths.XDG_STATE_HOME, "opencode", "service.json");
 const contract = join(home, "job-service.json");
 const manifest = join(root, "generation.json");
 const leases = join(root, "clients");
-export const workerFile = resolve(process.env.BRIDGE_WORKERS_FILE || join(home, "workers.json"));
+export const workerFile = resolve(process.env.WORKERS_FILE || join(home, "workers.json"));
 const exe = findOpencode();
 const json = file => JSON.parse(readFileSync(file, "utf8"));
 const optional = file => {
@@ -100,7 +110,7 @@ function providerSecrets(cfg, name) {
     for (const [k,v] of Object.entries(obj)) {
       const parts=[...path,k];
       if (typeof v==="string" && /^(apiKey|api[_-]key|x-api-key|authorization|authToken|accessToken|password)$/i.test(k) && v && !/^\{(?:env|file):[^}]+\}$/.test(v)) {
-        const key="BRIDGE_PROVIDER_"+createHash("sha256").update(JSON.stringify([name,...parts])).digest("hex").slice(0,24);
+        const key="WORKERS_PROVIDER_"+createHash("sha256").update(JSON.stringify([name,...parts])).digest("hex").slice(0,24);
         values[key]=v; obj[k]=`{env:${key}}`;
       } else visit(v,parts);
     }
@@ -157,7 +167,7 @@ export function environment(svc, cwd, loadKeys=!svc) {
   // Credentials for this connection only; don't inherit a calling OpenCode client's endpoint.
   for (const key of ["OPENCODE_PASSWORD", "OPENCODE_SERVER_PASSWORD", "OPENCODE_SESSION_ID", "OPENCODE_CONFIG", "OPENCODE_CONFIG_CONTENT"]) delete env[key];
   if (svc || !loadKeys) for (const k of Object.keys(env))
-    if (/(_API_KEY|_AUTH_TOKEN|_ACCESS_TOKEN)$|^BRIDGE_PROVIDER_/i.test(k)) delete env[k];
+    if (/(_API_KEY|_AUTH_TOKEN|_ACCESS_TOKEN)$|^WORKERS_PROVIDER_/i.test(k)) delete env[k];
   if (svc) env.OPENCODE_PASSWORD = svc.password;
   if (loadKeys) for (const name of ["opencode.json","opencode.jsonc"]) {
     const file=join(src,name);
@@ -327,7 +337,7 @@ export async function supervise(token) {
       // The service runs only workers: a copy of this bridge that an MCP entry of OpenCode's config starts under
       // it sees the mark and refuses to hand work on (see `workerAbove` in server.mjs).
       child=spawn(exe,["serve","--service","--hostname","127.0.0.1","--port",String(gen.port)],
-        {cwd:root,env:{...environment(null,root),OPENCODE_BRIDGE_WORKER:"the worker service"},stdio:"ignore",windowsHide:true});
+        {cwd:root,env:{...environment(null,root),WORKERS_INSIDE_WORKER:"the worker service"},stdio:"ignore",windowsHide:true});
       child.on("error",()=>{});
       gen.pid=child.pid || null; gen.birth=await birth(gen.pid);
     } catch (e) {
@@ -339,8 +349,8 @@ export async function supervise(token) {
     gen.launch=null; delete gen.spawning; atomic(manifest,gen);
   });
   if (!child?.pid || !gen?.birth) return;
-  const idleMs=Number(process.env.BRIDGE_SERVICE_IDLE_MS)||600000;
-  const hungMs=Number(process.env.BRIDGE_SERVICE_HUNG_MS)||90000;
+  const idleMs=Number(process.env.WORKERS_OPENCODE_SERVICE_IDLE_MS)||600000;
+  const hungMs=Number(process.env.WORKERS_OPENCODE_SERVICE_HUNG_MS)||90000;
   let idleSince=Date.now(), deaf=null, answered=false;
   const stopped=new AbortController();
   child.once("exit",()=>stopped.abort());
@@ -378,7 +388,10 @@ export async function acquire({cancelled, waiting}={}) {
   let attempted=false, waited=0, stops=0, queued=false;
   // Longer than the supervisor takes to end a server that stopped answering.
   const deadline=Date.now()+150000;
-  const chainMs=Number(process.env.BRIDGE_STANDALONE_CHAIN_MS)||600000;
+  const chainMs=Number(process.env.WORKERS_OPENCODE_STANDALONE_CHAIN_MS)||600000;
+  // before the admission lock, which makes the folder
+  const old=unmigrated();
+  if (old) throw Error(old);
   const admit=async () => {
     for (const source of [src, join(homedir(), ".config", "opencode")].map(canonical)) {
       const dest = canonical(dst);
@@ -509,7 +522,7 @@ export function configSignIn(entry, env=process.env) {
   })(entry);
   if (keys.length) return keys.every(v => {
     const ref=/^\{env:([^}]+)\}$/.exec(v);
-    return ref ? ref[1].startsWith("BRIDGE_PROVIDER_") || !!env[ref[1]] : !!v;
+    return ref ? ref[1].startsWith("WORKERS_PROVIDER_") || !!env[ref[1]] : !!v;
   });
   return typeof (entry?.options?.baseURL ?? entry?.api)==="string" ? true : undefined;
 }

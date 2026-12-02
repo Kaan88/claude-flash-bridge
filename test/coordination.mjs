@@ -13,7 +13,7 @@ const base=mkdtempSync(join(tmpdir(),"bridge-coordination-"));
 const exe=join(base,process.platform==="win32"?"opencode.exe":"opencode");
 try { linkSync(process.execPath,exe); } catch { copyFileSync(process.execPath,exe); }
 const home=join(base,"worker"), src=join(base,"src"), root=join(home,"job-service"), fake=join(base,"fake");
-Object.assign(process.env,{BRIDGE_JOB_HOME:home, OPENCODE_CONFIG_DIR:src, BRIDGE_JOB_CONFIG_DIR:join(root,"config"),
+Object.assign(process.env,{WORKERS_HOME:home, OPENCODE_CONFIG_DIR:src, WORKERS_OPENCODE_CONFIG_DIR:join(root,"config"),
   OPENCODE_EXE:exe, FAKE_MARK:"handed over", NODE_OPTIONS:`--import ${new URL("./fake-opencode.mjs",import.meta.url)}`, FAKE_DIR:fake});
 const {acquire, api, atomic, availableProviders, configSignIn, paths, signInStatus}=await import("../job-service.mjs");
 const until=async(what,fn,ms=20000)=>{
@@ -111,7 +111,7 @@ try {
   // The catalog lists a provider as soon as a config mentions it: only a key or an own endpoint counts.
   assert.equal(configSignIn({models:{x:{}}}),undefined); assert.equal(configSignIn({options:{timeout:1}}),undefined);
   assert.equal(configSignIn({options:{baseURL:"http://127.0.0.1:9/v1"}}),true);
-  assert.equal(configSignIn({options:{apiKey:"{env:BRIDGE_PROVIDER_abc}"}}),true);
+  assert.equal(configSignIn({options:{apiKey:"{env:WORKERS_PROVIDER_abc}"}}),true);
   assert.equal(configSignIn({options:{baseURL:"https://x.invalid",apiKey:"{env:UNSET_SCRATCH_KEY}"}}),false);
   assert.equal(configSignIn({options:{headers:{Authorization:"{env:SET_KEY}"}}},{SET_KEY:"v"}),true);
   put(join(src,"opencode.json"),{provider:{fake:{models:{model:{}}},lan:{options:{baseURL:"http://127.0.0.1:9/v1",apiKey:"{env:UNSET_SCRATCH_KEY}"}},absent:{options:{apiKey:"k"}}}});
@@ -145,7 +145,7 @@ try {
   // A server that stops answering is ended by its supervisor, and its identity forgotten.
   await api(svc,"/test/stop");
   await until("a service that exited by itself to be forgotten",()=>json(manifest).pid===null);
-  Object.assign(process.env,{BRIDGE_SERVICE_IDLE_MS:"700",BRIDGE_SERVICE_HUNG_MS:"1500"}); // read by the next supervisor
+  Object.assign(process.env,{WORKERS_OPENCODE_SERVICE_IDLE_MS:"700",WORKERS_OPENCODE_SERVICE_HUNG_MS:"1500"}); // read by the next supervisor
   lease=await acquire(); svc=lease.svc; assert.ok(svc);
   await delay(2500); assert.ok(await birth(svc.pid),"a leased service is not idle");
   writeFileSync(join(fake,"hung"),"");
@@ -173,7 +173,7 @@ try {
   const other=join(base,"failed-launch"), otherManifest=join(other,"job-service","generation.json");
   mkdirSync(join(other,"job-service"),{recursive:true});
   put(otherManifest,{hash:"h",files:[],pid:null,port:"1\u0000",launch:"tok",requested:Date.now()});
-  spawnSync(process.execPath,[fileURLToPath(new URL("../supervisor.mjs",import.meta.url)),"tok"],{env:{...process.env,BRIDGE_JOB_HOME:other,BRIDGE_JOB_CONFIG_DIR:"",NODE_OPTIONS:""},timeout:30000});
+  spawnSync(process.execPath,[fileURLToPath(new URL("../supervisor.mjs",import.meta.url)),"tok"],{env:{...process.env,WORKERS_HOME:other,WORKERS_OPENCODE_CONFIG_DIR:"",NODE_OPTIONS:""},timeout:30000});
   assert.deepEqual([json(otherManifest).spawning,json(otherManifest).launch,json(otherManifest).pid],[undefined,null,null]);
   console.log("coordination regression tests passed");
 } finally {

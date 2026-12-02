@@ -6,7 +6,7 @@ import { execFile, spawn } from "node:child_process";
 import { promisify } from "node:util";
 import { ancestors, birth } from "../process-identity.mjs";
 import { randomBytes } from "node:crypto";
-import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, linkSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
@@ -44,16 +44,16 @@ async function until(what, fn, ms = 15000) {
 
 // ---------- part 1: the rules ----------
 
-process.env.OPENCODE_BRIDGE_NO_MAIN = "1";
-process.env.OPENCODE_STATE_DIR = join(root, "unit-state");
-process.env.OPENCODE_CLAUDE = "0";
+process.env.WORKERS_NO_MAIN = "1";
+process.env.WORKERS_STATE_DIR = join(root, "unit-state");
+process.env.WORKERS_CLAUDE = "0";
 process.env.OPENCODE_CONFIG_DIR = join(root, "no-oc-config");
-process.env.BRIDGE_JOB_HOME = join(root, "workers");
+process.env.WORKERS_HOME = join(root, "workers");
 delete process.env.OPENCODE_DB;
-delete process.env.BRIDGE_JOB_CONFIG_DIR;
+delete process.env.WORKERS_OPENCODE_CONFIG_DIR;
 // the tests may themselves run inside a worker's job: their servers are not that worker's
-delete process.env.OPENCODE_BRIDGE_WORKER;
-delete process.env.OPENCODE_ALLOW_NESTED;
+delete process.env.WORKERS_INSIDE_WORKER;
+delete process.env.WORKERS_ALLOW_NESTED;
 const bridge = await import(pathToFileURL(serverFile).href);
 
 await test("a queue place is free when its heartbeat stopped, its server died or its job ended", () => {
@@ -135,7 +135,7 @@ await test("the result line gives tool calls, total time, peak idle and the last
 
 await test("the resume note says whether the session can be continued", () => {
   assert.match(bridge.resumeNote({ session: "ses_1", interrupted: true, busy: false }), /idle \(its run was interrupted\); it can be continued right away/);
-  assert.match(bridge.resumeNote({ session: "ses_1", interrupted: false, busy: true }), /STILL BUSY.*opencode_list.*opencode_cancel/);
+  assert.match(bridge.resumeNote({ session: "ses_1", interrupted: false, busy: true }), /STILL BUSY.*list.*cancel/);
   assert.match(bridge.resumeNote({ session: "ses_1", interrupted: null, busy: null }), /could not be asked.*wait a minute/);
   assert.match(bridge.resumeNote({ claude: true, session: "0b7e0000-0000-4000-8000-000000000000" }), /process tree was killed.*right away/);
   assert.match(bridge.resumeNote({ session: "" }), /no session was created/);
@@ -169,7 +169,7 @@ await test("a job's server counts as alive only while it keeps its own file fres
     await until("the process to be up", () => alive(other.pid));
     assert.equal(bridge.ownerAlive({ owner: other.pid }), true, "a job of a server from before the tokens is judged by the id, as it was");
     assert.equal(bridge.ownerAlive({ owner: other.pid, instance: "abc" }), false, "alive, but not the server that ran the job");
-    const dir = join(process.env.OPENCODE_STATE_DIR, "instances");
+    const dir = join(process.env.WORKERS_STATE_DIR, "instances");
     mkdirSync(dir, { recursive: true });
     writeFileSync(join(dir, String(other.pid)), "abc");
     assert.equal(bridge.ownerAlive({ owner: other.pid, instance: "abc" }), true);
@@ -223,18 +223,18 @@ class Server {
         FAKE_DIR: fakeDir,
         FAKE_REAL_NODE: process.execPath,
         FAKE_SERVER: serverFile,
-        OPENCODE_STATE_DIR: join(root, name),
-        OPENCODE_BRIDGE_NO_MAIN: "",
-        OPENCODE_TASKS: "",
-        OPENCODE_CLAUDE: "0",
-        OPENCODE_CODEX: "0",
+        WORKERS_STATE_DIR: join(root, name),
+        WORKERS_NO_MAIN: "",
+        WORKERS_TASKS: "",
+        WORKERS_CLAUDE: "0",
+        WORKERS_CODEX: "0",
         CODEX_EXE: "",
-        OPENCODE_PROBE_MS: "500",
+        WORKERS_OPENCODE_PROBE_MS: "500",
         OPENCODE_SERVICE_FILE: join(root, "no-service.json"),
-        OPENCODE_RESUME_WAIT_MS: "200",
-        OPENCODE_ALLOW_ANY: "1",
-        BRIDGE_WORKERS_FILE: join(root, "no-workers.json"),
-        CLAUDE_WORKERS_FILE: join(root, "no-claude-workers.json"),
+        WORKERS_OPENCODE_RESUME_WAIT_MS: "200",
+        WORKERS_ALLOW_ANY: "1",
+        WORKERS_FILE: join(root, "no-workers.json"),
+        WORKERS_CLAUDE_FILE: join(root, "no-claude-workers.json"),
         OPENCODE_CONFIG_DIR: join(root, "no-oc-config"), // the user's real OpenCode config stays out of the tests
         ...env,
     };
@@ -268,14 +268,14 @@ class Server {
     return { text: r.content[0].text, isError: !!r.isError };
   }
   async run(args) {
-    const r = await this.call("opencode_run", args);
+    const r = await this.call("run", args);
     assert.equal(r.isError, false, r.text);
     return /started (job_[a-z0-9]+_\d+(?:-[a-z0-9-]+)?)/.exec(r.text)[1];
   }
-  // waits as a client must: opencode_result until the job is no longer running
+  // waits as a client must: result until the job is no longer running
   async result(job) {
     for (;;) {
-      const r = await this.call("opencode_result", { job, wait_seconds: 20 });
+      const r = await this.call("result", { job, wait_seconds: 20 });
       if (!/ still (running|queued)/.test(r.text)) return r;
     }
   }
@@ -291,9 +291,9 @@ const strays = [];
 const one = new Server("state-one");
 await test("initialize and tools/list: four tools, each description under Claude Code's 2048-character cut", async () => {
   const init = await one.start();
-  assert.equal(init.serverInfo.name, "opencode-agent");
+  assert.equal(init.serverInfo.name, "claude-workers");
   const tools = (await one.rpc("tools/list", {})).result.tools;
-  assert.deepEqual(tools.map((t) => t.name), ["opencode_run", "opencode_result", "opencode_cancel", "opencode_list"]);
+  assert.deepEqual(tools.map((t) => t.name), ["run", "result", "cancel", "list"]);
   for (const t of tools) {
     assert.ok(t.description.length < 2048, `${t.name}: ${t.description.length} characters`);
     console.log(`     ${t.name}: description ${t.description.length} characters`);
@@ -339,11 +339,11 @@ await test("the plain idle limit ends a silent job with no tool in flight", asyn
 await test("a tool call in flight keeps a silent job alive past the plain idle limit", async () => {
   const [known, unknown] = [await one.run({ prompt: "FAKE:tool:7000", idle_seconds: 3, tool_idle_seconds: 30 }), await one.run({ prompt: "FAKE:unknown:7000", idle_seconds: 3, tool_idle_seconds: 30 })];
   const progress = await until("the tool to show as in flight", async () => {
-    const p = await one.call("opencode_result", { job: known, wait_seconds: 0 });
+    const p = await one.call("result", { job: known, wait_seconds: 0 });
     return /in flight: shell "cargo build/.test(p.text) && p.text;
   });
   assert.match(progress, /\(limit 3600s, idle 3s, 30s with a tool in flight\)/);
-  assert.match((await one.call("opencode_list")).text, new RegExp(`${known} running · .* · in flight: shell "cargo build --release[^"]{0,60}" for \\d+s · session ses_fake`));
+  assert.match((await one.call("list")).text, new RegExp(`${known} running · .* · in flight: shell "cargo build --release[^"]{0,60}" for \\d+s · session ses_fake`));
   for (const job of [known, unknown]) {
     const r = await one.result(job);
     assert.equal(r.isError, false, r.text);
@@ -355,10 +355,10 @@ await test("a tool call in flight keeps a silent job alive past the plain idle l
 await test("a build the turn left running in the background keeps the job open, and its session finishes it", async () => {
   const job = await one.run({ prompt: "FAKE:background:7000", idle_seconds: 3, tool_idle_seconds: 30 });
   await until("the background build to show", async () => {
-    const p = await one.call("opencode_result", { job, wait_seconds: 0 });
+    const p = await one.call("result", { job, wait_seconds: 0 });
     return /in flight: background shell "cargo build/.test(p.text);
   });
-  assert.match((await one.call("opencode_list")).text, new RegExp(`${job} running · .* · in flight: background shell "cargo build --release[^"]{0,60}" for \\d+s`));
+  assert.match((await one.call("list")).text, new RegExp(`${job} running · .* · in flight: background shell "cargo build --release[^"]{0,60}" for \\d+s`));
   const r = await one.result(job);
   assert.equal(r.isError, false, r.text);
   assert.match(r.text, /^The build runs in the background; I'll go on when it reports\.\n\nbuilt in the background\n/);
@@ -376,7 +376,7 @@ await test("background work that stays silent past the tool idle limit still end
 
 await test("the tool idle limit ends it, names the tool, interrupts the session and so stops the tool's process", async () => {
   const job = await one.run({ prompt: "FAKE:daemon", idle_seconds: 2, tool_idle_seconds: 5 });
-  const ses = await until("the session", async () => fakeSession((await one.call("opencode_list")).text.split("\n").find((l) => l.startsWith(job)) || ""));
+  const ses = await until("the session", async () => fakeSession((await one.call("list")).text.split("\n").find((l) => l.startsWith(job)) || ""));
   const pid = await until("the tool's process", () => existsSync(join(fakeDir, "active", ses)) && toolPid(ses));
   strays.push(pid);
   assert.ok(alive(pid));
@@ -390,7 +390,7 @@ await test("the tool idle limit ends it, names the tool, interrupts the session 
   await until("the tool's process to be gone", () => !alive(pid), 5000);
 });
 
-await test("when the interrupt does not take, the reply says the session is still busy and opencode_list shows it", async () => {
+await test("when the interrupt does not take, the reply says the session is still busy and list shows it", async () => {
   const job = await one.run({ prompt: "FAKE:stubborn", idle_seconds: 2, tool_idle_seconds: 4 });
   const r = await one.result(job);
   const ses = fakeSession(r.text);
@@ -399,35 +399,35 @@ await test("when the interrupt does not take, the reply says the session is stil
   assert.match(r.text, /\nresume: the session is STILL BUSY in OpenCode after an interrupt request/);
   // what the report described: the `run` process tree was killed, the tool's process was not among it
   assert.ok(alive(pid), "killing the run process does not reach a process of the service");
-  const list = (await one.call("opencode_list")).text;
+  const list = (await one.call("list")).text;
   assert.match(list, new RegExp(`Sessions still busy without a job[^\\n]*\\n${ses} · ${job} timeout \\d+s ago`));
   // a continued job is told that its session was busy
   const next = await one.run({ prompt: "FAKE:hang:60000", session: ses, idle_seconds: 30 });
-  await until("the busy note", async () => /NOTE: its session was still busy/.test((await one.call("opencode_result", { job: next, wait_seconds: 0 })).text));
-  assert.match((await one.call("opencode_cancel", { job })).text, new RegExp(`already timeout\\nits session ${ses} is in use by ${next}`));
-  await one.call("opencode_cancel", { job: next });
+  await until("the busy note", async () => /NOTE: its session was still busy/.test((await one.call("result", { job: next, wait_seconds: 0 })).text));
+  assert.match((await one.call("cancel", { job })).text, new RegExp(`already timeout\\nits session ${ses} is in use by ${next}`));
+  await one.call("cancel", { job: next });
   // cancelling the ended job asks again; the fake still refuses, so it is still reported busy
-  assert.match((await one.call("opencode_cancel", { job })).text, /already timeout\nresume: the session is STILL BUSY/);
+  assert.match((await one.call("cancel", { job })).text, /already timeout\nresume: the session is STILL BUSY/);
   process.kill(pid);
   rmSync(join(fakeDir, "active", ses), { force: true });
 });
 
-await test("opencode_cancel stops a running job, interrupts its session, and the result is a short summary", async () => {
+await test("cancel stops a running job, interrupts its session, and the result is a short summary", async () => {
   const job = await one.run({ prompt: "FAKE:daemon" });
-  const ses = await until("the session", async () => fakeSession((await one.call("opencode_list")).text.split("\n").find((l) => l.startsWith(job)) || ""));
+  const ses = await until("the session", async () => fakeSession((await one.call("list")).text.split("\n").find((l) => l.startsWith(job)) || ""));
   const pid = await until("the tool's process", () => existsSync(join(fakeDir, "active", ses)) && toolPid(ses));
   strays.push(pid);
-  const c = await one.call("opencode_cancel", { job });
+  const c = await one.call("cancel", { job });
   assert.match(c.text, new RegExp(`^${job} stopped \\(process tree \\d+ killed\\)\\. Edits it made stay on disk; session ${ses}\\.\\nresume: OpenCode reports the session idle \\(its run was interrupted\\)`));
   await until("the tool's process to be gone", () => !alive(pid), 5000);
   const r = await one.result(job);
-  assert.match(r.text, /^status: cancelled \(stopped by opencode_cancel\)\nstats: 0 tool calls · total \d+s · peak idle \d+s · last tool \(none\)\nsession: /);
-  assert.equal((await one.call("opencode_cancel", { job: "job_zz_1" })).isError, true);
+  assert.match(r.text, /^status: cancelled \(stopped by `cancel`\)\nstats: 0 tool calls · total \d+s · peak idle \d+s · last tool \(none\)\nsession: /);
+  assert.equal((await one.call("cancel", { job: "job_zz_1" })).isError, true);
 });
 one.stop();
 
 // two servers on one state folder, one place on the machine: what two Claude sessions see of each other
-const shared = { OPENCODE_MAX_CONCURRENT: "1" };
+const shared = { WORKERS_MAX_CONCURRENT: "1" };
 const a = new Server("state-shared", shared);
 const b = new Server("state-shared", shared);
 await a.start();
@@ -435,23 +435,23 @@ await b.start();
 
 await test("a finished job whose reply was never fetched holds no place", async () => {
   const first = await a.run({ prompt: "FAKE:quick" });
-  await until("the first job to end, unfetched", async () => /No job is queued or running/.test((await a.call("opencode_list")).text));
-  assert.match((await b.call("opencode_list")).text, /the machine: 0\/1 places held\n/);
+  await until("the first job to end, unfetched", async () => /No job is queued or running/.test((await a.call("list")).text));
+  assert.match((await b.call("list")).text, /the machine: 0\/1 places held\n/);
   assert.equal(readdirSync(join(root, "state-shared", "slots")).length, 0, "no slot file is left");
   const second = await b.run({ prompt: "FAKE:quick" });
   assert.match((await b.result(second)).text, /^PONG/);
   assert.match((await a.result(first)).text, /^PONG/, "the unfetched reply is still there");
 });
 
-await test("opencode_list shows every session's jobs, and any of them can be cancelled from any session", async () => {
+await test("list shows every session's jobs, and any of them can be cancelled from any session", async () => {
   const runs = await a.run({ prompt: "FAKE:daemon" });
-  const ses = await until("the session", async () => fakeSession((await b.call("opencode_list")).text.split("\n").find((l) => l.startsWith(runs)) || ""));
+  const ses = await until("the session", async () => fakeSession((await b.call("list")).text.split("\n").find((l) => l.startsWith(runs)) || ""));
   const pid = await until("the tool's process", () => existsSync(join(fakeDir, "active", ses)) && toolPid(ses));
   strays.push(pid);
   const waits = await b.run({ prompt: "FAKE:quick" });
   const third = await b.run({ prompt: "FAKE:quick" });
   const list = await until("both queued jobs to be listed", async () => {
-    const t = (await a.call("opencode_list")).text;
+    const t = (await a.call("list")).text;
     return /place 2\/2/.test(t) && t;
   });
   const owner = (srv) => `owner pid ${srv.child.pid} alive`;
@@ -460,63 +460,63 @@ await test("opencode_list shows every session's jobs, and any of them can be can
   assert.match(list, new RegExp(`^${third} queued .* place 2/2 waiting for the machine$`, "m"));
   assert.match(list, new RegExp(`^the machine: 1/1 places held by ${runs}$`, "m"));
   // the waiting job names who is in its way
-  assert.match((await b.call("opencode_result", { job: waits, wait_seconds: 0 })).text, new RegExp(`waiting: 1 jobs already running on this machine: ${runs} \\(running \\d+s\\)\\. opencode_cancel on one of these ids frees its place`));
+  assert.match((await b.call("result", { job: waits, wait_seconds: 0 })).text, new RegExp(`waiting: 1 jobs already running on this machine: ${runs} \\(running \\d+s\\)\\. \`cancel\` on one of these ids frees its place`));
 
   // a queued job of the other server
-  const c1 = await a.call("opencode_cancel", { job: third });
+  const c1 = await a.call("cancel", { job: third });
   assert.equal(c1.isError, false, c1.text);
   assert.match(c1.text, new RegExp(`^${third} cancelled by its own server \\(pid ${b.child.pid}\\)`));
   assert.match((await b.result(third)).text, /cancelled before it started \(asked by another session\)/);
 
   // a running job of the other server: its own server ends it, session interrupt included
-  const c2 = await b.call("opencode_cancel", { job: runs });
+  const c2 = await b.call("cancel", { job: runs });
   assert.match(c2.text, new RegExp(`^${runs} cancelled by its own server \\(pid ${a.child.pid}\\)\\. Edits it made stay on disk; session ${ses}\\.\\nresume: OpenCode reports the session idle`));
   await until("the tool's process to be gone", () => !alive(pid), 5000);
-  assert.match((await a.result(runs)).text, /^status: cancelled \(stopped by opencode_cancel from another session\)/);
+  assert.match((await a.result(runs)).text, /^status: cancelled \(stopped by `cancel` from another session\)/);
 
   // its place is free: the job that waited now runs
   assert.match((await b.result(waits)).text, /^PONG/);
-  assert.match((await a.call("opencode_list")).text, /^No job is queued or running\.\n\nPlaces:\nthe machine: 0\/1 places held\n\nSessions still busy without a job: none\.\n\nWorkers: any OpenCode agent or model \(OPENCODE_ALLOW_ANY\)\n\nThis server: client "test" 0, protocol 2025-06-18, MCP tasks not offered; one opencode_result call waits up to 50 s\.$/);
+  assert.match((await a.call("list")).text, /^No job is queued or running\.\n\nPlaces:\nthe machine: 0\/1 places held\n\nSessions still busy without a job: none\.\n\nWorkers: any OpenCode agent or model \(WORKERS_ALLOW_ANY\)\n\nThis server: client "test" 0, protocol 2025-06-18, MCP tasks not offered; one `result` call waits up to 50 s\.$/);
 });
 
 await test("a job whose server died is listed as gone, and cancelling it frees its place", async () => {
   const job = await b.run({ prompt: "FAKE:hang:60000" });
-  await until("it to run", async () => new RegExp(`${job} running`).test((await a.call("opencode_list")).text));
+  await until("it to run", async () => new RegExp(`${job} running`).test((await a.call("list")).text));
   b.child.kill("SIGKILL"); // no shutdown code runs: its slot file and its `run` process stay behind
   await until("the server to be gone", () => !alive(b.child.pid));
-  assert.match((await a.call("opencode_list")).text, new RegExp(`${job} running · fake/model · owner pid ${b.child.pid} GONE`));
-  const c = await a.call("opencode_cancel", { job });
+  assert.match((await a.call("list")).text, new RegExp(`${job} running · fake/model · owner pid ${b.child.pid} GONE`));
+  const c = await a.call("cancel", { job });
   // the reply says what was done: the process is killed when it is still there (and still that process)
   assert.match(c.text, new RegExp(`^${job} stopped \\(its server is gone; (process tree \\d+ killed|its process had ended already)\\)`));
   assert.match((await a.result(await a.run({ prompt: "FAKE:quick" }))).text, /^PONG/);
 });
 a.stop();
 
-const hidden = new Server("state-hidden", { OPENCODE_MODEL_EXCLUDE: "^lan/" });
-await test("a model switched off by OPENCODE_MODEL_EXCLUDE is hidden and refused, by name, with or without an effort, and others still run", async () => {
+const hidden = new Server("state-hidden", { WORKERS_OPENCODE_MODEL_EXCLUDE: "^lan/" });
+await test("a model switched off by WORKERS_OPENCODE_MODEL_EXCLUDE is hidden and refused, by name, with or without an effort, and others still run", async () => {
   await hidden.start();
   const tools = (await hidden.rpc("tools/list", {})).result.tools;
   assert.doesNotMatch(tools[0].inputSchema.properties.model.description, /lan/, "not offered in the description");
   for (const model of ["lan/local", "LAN/Local", "lan/local#high"]) {
-    const r = await hidden.call("opencode_run", { prompt: "FAKE:quick", model });
+    const r = await hidden.call("run", { prompt: "FAKE:quick", model });
     assert.equal(r.isError, true, model);
-    assert.match(r.text, /model "lan\/local" is switched off on this machine \(OPENCODE_MODEL_EXCLUDE\)\. Use one of: /i, `${model}: ${r.text}`);
+    assert.match(r.text, /model "lan\/local" is switched off on this machine \(WORKERS_OPENCODE_MODEL_EXCLUDE\)\. Use one of: /i, `${model}: ${r.text}`);
   }
   assert.match((await hidden.result(await hidden.run({ prompt: "FAKE:quick" }))).text, /^PONG/, "the default model still runs");
   assert.match((await hidden.result(await hidden.run({ prompt: "FAKE:quick", model: "fake/model" }))).text, /^PONG/);
 });
 hidden.stop();
-const hiddenAgent = new Server("state-hidden-agent", { OPENCODE_MODEL_EXCLUDE: "^fake/model$" });
+const hiddenAgent = new Server("state-hidden-agent", { WORKERS_OPENCODE_MODEL_EXCLUDE: "^fake/model$" });
 await test("an agent whose own model is switched off is refused too", async () => {
   await hiddenAgent.start();
-  const r = await hiddenAgent.call("opencode_run", { prompt: "FAKE:quick" });
+  const r = await hiddenAgent.call("run", { prompt: "FAKE:quick" });
   assert.equal(r.isError, true);
   assert.match(r.text, /model "fake\/model" is switched off/);
 });
 hiddenAgent.stop();
 
 const blockFile = join(root, "blocked-models.json");
-const live = new Server("state-blocklist", { OPENCODE_BLOCKLIST: blockFile });
+const live = new Server("state-blocklist", { WORKERS_OPENCODE_BLOCKLIST: blockFile });
 await test("the blocklist file switches a model off and on while the server runs, no restart", async () => {
   await live.start();
   const ask = () => live.run({ prompt: "FAKE:quick", model: "fake/model" });
@@ -529,11 +529,11 @@ await test("the blocklist file switches a model off and on while the server runs
   // block it: refused at once, with the reason, by name, another case and an effort; an agent default is refused too
   await put(JSON.stringify({ blocked: ["Fake/Model"] }));
   for (const model of ["fake/model", "FAKE/MODEL", "fake/model#high"]) {
-    const r = await live.call("opencode_run", { prompt: "FAKE:quick", model });
+    const r = await live.call("run", { prompt: "FAKE:quick", model });
     assert.equal(r.isError, true, model);
     assert.match(r.text, /model "fake\/model" is switched off on this machine \(the blocklist\)/i, `${model}: ${r.text}`);
   }
-  const byDefault = await live.call("opencode_run", { prompt: "FAKE:quick" });
+  const byDefault = await live.call("run", { prompt: "FAKE:quick" });
   assert.equal(byDefault.isError, true, "the default model is fake/model here: refused too");
   // a broken file blocks nothing, a file without the entry blocks nothing
   await put("{ not json");
@@ -542,7 +542,7 @@ await test("the blocklist file switches a model off and on while the server runs
   assert.match((await live.result(await ask())).text, /^PONG/, "other entry");
   // block again, then clear the list
   await put(JSON.stringify({ blocked: ["fake/model"] }));
-  assert.equal((await live.call("opencode_run", { prompt: "FAKE:quick", model: "fake/model" })).isError, true);
+  assert.equal((await live.call("run", { prompt: "FAKE:quick", model: "fake/model" })).isError, true);
   await put(JSON.stringify({ blocked: [] }));
   assert.match((await live.result(await ask())).text, /^PONG/, "cleared");
 });
@@ -564,7 +564,7 @@ writeFileSync(
     },
   }),
 );
-const listed = new Server("state-workers", { OPENCODE_ALLOW_ANY: "", BRIDGE_WORKERS_FILE: workersFile, OPENCODE_PROGRESS_MS: "300", OPENCODE_WAIT_SECONDS: "1500" });
+const listed = new Server("state-workers", { WORKERS_ALLOW_ANY: "", WORKERS_FILE: workersFile, WORKERS_PROGRESS_MS: "300", WORKERS_WAIT_SECONDS: "1500" });
 const started = (text) => /started (job_[a-z0-9]+_\d+(?:-[a-z0-9-]+)?)/.exec(text)[1];
 await test("with a worker list the tool offers the workers and nothing else", async () => {
   await listed.start("claude-code");
@@ -576,17 +576,17 @@ await test("with a worker list the tool offers the workers and nothing else", as
   assert.match(props.worker.description, /^cc \(Claude Code sonnet, uses the Claude plan\)$/m);
   assert.doesNotMatch(JSON.stringify(tools), /Models \(provider\/id/, "no model catalog");
   for (const t of tools) assert.ok(t.description.length < 2048, `${t.name}: ${t.description.length}`);
-  assert.match(tools[1].description, /up to 1500 s/, "OPENCODE_WAIT_SECONDS sets the wait");
+  assert.match(tools[1].description, /up to 1500 s/, "WORKERS_WAIT_SECONDS sets the wait");
 });
 await test("a call runs the default worker, a named one, or is refused: no other agent or model gets through", async () => {
-  const first = await listed.call("opencode_run", { prompt: "FAKE:quick" });
+  const first = await listed.call("run", { prompt: "FAKE:quick" });
   assert.match(first.text, /^started job_\w+ on worker flash \(fake\/model\)/);
   assert.match((await listed.result(started(first.text))).text, /^PONG/);
-  const old = await listed.call("opencode_run", { prompt: "FAKE:quick", agent: "flash" });
+  const old = await listed.call("run", { prompt: "FAKE:quick", agent: "flash" });
   assert.match(old.text, /on worker flash/, "an older call may name a worker with agent");
   await listed.result(started(old.text));
   const refused = async (args, re) => {
-    const r = await listed.call("opencode_run", { prompt: "FAKE:quick", ...args });
+    const r = await listed.call("run", { prompt: "FAKE:quick", ...args });
     assert.equal(r.isError, true, JSON.stringify(args));
     assert.match(r.text, re, JSON.stringify(args));
   };
@@ -603,7 +603,7 @@ await test("a call runs the default worker, a named one, or is refused: no other
 });
 await test("a continued session goes back to the worker that started it", async () => {
   const r = await listed.result(await listed.run({ prompt: "FAKE:quick", worker: "ro" }));
-  const again = await listed.call("opencode_run", { prompt: "FAKE:quick", session: fakeSession(r.text) });
+  const again = await listed.call("run", { prompt: "FAKE:quick", session: fakeSession(r.text) });
   assert.match(again.text, /on worker ro /, again.text);
   await listed.result(started(again.text));
 });
@@ -613,34 +613,34 @@ await test("a wait the client gave up on answers nothing and keeps the reply for
   const id = listed.next++;
   let answered = false;
   listed.waiting.set(id, () => (answered = true));
-  listed.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "opencode_result", arguments: { jobs: [job, other] }, _meta: { progressToken: "p1" } } }) + "\n");
+  listed.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method: "tools/call", params: { name: "result", arguments: { jobs: [job, other] }, _meta: { progressToken: "p1" } } }) + "\n");
   await until("a progress message", () => listed.notes.some((n) => n.method === "notifications/progress" && n.params.progressToken === "p1" && n.params.message.includes(job)));
   listed.child.stdin.write(JSON.stringify({ jsonrpc: "2.0", method: "notifications/cancelled", params: { requestId: id } }) + "\n");
   await sleep(3500);
   assert.equal(answered, false, "no answer to a cancelled call");
-  const r = await listed.call("opencode_result", { jobs: [job, other] });
+  const r = await listed.call("result", { jobs: [job, other] });
   assert.match(r.text, new RegExp(`## ${job} · done\\nwoke up`), r.text);
   assert.match(r.text, /All done\.$/);
-  const second = (await listed.call("opencode_result", { jobs: [job, other] })).text;
-  assert.ok(second.includes(`${job}: done, reply already returned (opencode_result { job: "${job}" } returns it again)`), second);
+  const second = (await listed.call("result", { jobs: [job, other] })).text;
+  assert.ok(second.includes(`${job}: done, reply already returned (result { job: "${job}" } returns it again)`), second);
 });
-await test("opencode_list names the workers and how long a wait may be", async () => {
-  const list = (await listed.call("opencode_list")).text;
+await test("list names the workers and how long a wait may be", async () => {
+  const list = (await listed.call("list")).text;
   assert.match(list, /^Workers:\nflash \(OpenCode agent deepseek-flash/m);
-  assert.match(list, /This server: client "claude-code" 0, protocol 2025-06-18, MCP tasks not offered; one opencode_result call waits up to 1500 s\.$/);
+  assert.match(list, /This server: client "claude-code" 0, protocol 2025-06-18, MCP tasks not offered; one `result` call waits up to 1500 s\.$/);
 });
-await test("opencode_list names this session's ended jobs whose reply nobody collected", async () => {
-  const started = (await listed.call("opencode_run", { prompt: "FAKE:quick" })).text;
+await test("list names this session's ended jobs whose reply nobody collected", async () => {
+  const started = (await listed.call("run", { prompt: "FAKE:quick" })).text;
   assert.match(started, /Nothing wakes you when a job ends: do not end your turn before you have its reply\.$/);
   const job = /job_[a-z0-9]+_\d+(?:-[a-z0-9-]+)?/.exec(started)[0];
   let list = "";
   await until("the ended job is listed as not collected", async () => {
-    list = (await listed.call("opencode_list")).text;
+    list = (await listed.call("list")).text;
     return list.includes("Ended, reply NOT collected yet (yours):");
   });
-  assert.ok(list.includes(`${job} done: call opencode_result { job: "${job}" } for its reply`), list);
-  await listed.call("opencode_result", { job });
-  assert.ok(!(await listed.call("opencode_list")).text.includes("NOT collected"));
+  assert.ok(list.includes(`${job} done: call result { job: "${job}" } for its reply`), list);
+  await listed.call("result", { job });
+  assert.ok(!(await listed.call("list")).text.includes("NOT collected"));
 });
 listed.stop();
 
@@ -693,7 +693,7 @@ writeFileSync(
   }),
 );
 const codexHomeDir = join(root, "codex-home");
-const cx = new Server("state-codex", { OPENCODE_ALLOW_ANY: "", BRIDGE_WORKERS_FILE: codexFile, OPENCODE_CODEX: "", CODEX_EXE: codexExe, CODEX_HOME: codexHomeDir, CLAUDE_CODE_SESSION_ID: "host", ANTHROPIC_API_KEY: "sk-ant-not-for-codex", BRIDGE_PROVIDER_abc: "a provider key" });
+const cx = new Server("state-codex", { WORKERS_ALLOW_ANY: "", WORKERS_FILE: codexFile, WORKERS_CODEX: "", CODEX_EXE: codexExe, CODEX_HOME: codexHomeDir, CLAUDE_CODE_SESSION_ID: "host", ANTHROPIC_API_KEY: "sk-ant-not-for-codex", WORKERS_PROVIDER_abc: "a provider key" });
 const codexCalls = () => readFileSync(join(fakeDir, "codex.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
 await test("a Codex worker is listed, runs `codex exec` with its model and effort, and reports the images it generated", async () => {
   await cx.start("claude-code");
@@ -702,7 +702,7 @@ await test("a Codex worker is listed, runs `codex exec` with its model and effor
   assert.match(props.worker.description, /^cxro \(Codex CLI, not the Claude plan, can generate images, read-only\)$/m);
   assert.ok(props.effort.enum.includes("ultra"));
   const [ref, spec] = [join(root, "ref.png"), join(root, "spec.md")];
-  const first = await cx.call("opencode_run", { prompt: "FAKE:image draw it", worker: "cx", allow_edits: true, files: [ref, spec] });
+  const first = await cx.call("run", { prompt: "FAKE:image draw it", worker: "cx", allow_edits: true, files: [ref, spec] });
   assert.match(first.text, /on worker cx \(codex\/gpt-test#high\)/);
   const r = await cx.result(started(first.text));
   assert.match(r.text, /^CODEX PONG\n/, "the last message is the reply");
@@ -724,13 +724,13 @@ await test("a read-only Codex job gets the read-only sandbox, and its session go
   assert.match(call.argv.join(" "), /^exec - --json --skip-git-repo-check -c sandbox_mode="read-only" -c approval_policy="never"$/);
   assert.match(call.prompt, /^READ-ONLY TASK: .*image tool is still allowed.*\n\nlook$/);
   assert.doesNotMatch(r.text, /images generated/);
-  const again = await cx.call("opencode_run", { prompt: "more", session: ses });
+  const again = await cx.call("run", { prompt: "more", session: ses });
   assert.match(again.text, /on worker cxro \(codex\/default\)/, again.text);
   await cx.result(started(again.text));
   call = codexCalls().at(-1);
   assert.deepEqual(call.argv.slice(0, 4), ["exec", "resume", ses, "-"]);
   const refused = async (args, re) => {
-    const x = await cx.call("opencode_run", { prompt: "x", ...args });
+    const x = await cx.call("run", { prompt: "x", ...args });
     assert.equal(x.isError, true, JSON.stringify(args));
     assert.match(x.text, re);
   };
@@ -758,8 +758,8 @@ await test("a CLI that exits before it has read its prompt, or prints what is no
   assert.match(signin.text, /errors: Not signed in\. Run codex login\./, "Codex's own error is the job's error");
   // a CLI that goes on printing while it is being stopped: what arrives after the log was closed is dropped
   const chatty = await cx.run({ prompt: "FAKE:chatty", worker: "cx" });
-  await until("it to print", async () => /last tool shell/.test((await cx.call("opencode_result", { job: chatty, wait_seconds: 0 })).text));
-  assert.match((await cx.call("opencode_cancel", { job: chatty })).text, new RegExp(`^${chatty} stopped`));
+  await until("it to print", async () => /last tool shell/.test((await cx.call("result", { job: chatty, wait_seconds: 0 })).text));
+  assert.match((await cx.call("cancel", { job: chatty })).text, new RegExp(`^${chatty} stopped`));
   await sleep(300);
   // the server is still there, and so are lines that are JSON but no request
   for (const line of ["null", "[]", "5", '"text"', '{"jsonrpc":"2.0","id":4711}', "{ not json"]) cx.child.stdin.write(line + "\n");
@@ -768,7 +768,7 @@ await test("a CLI that exits before it has read its prompt, or prints what is no
 });
 await test("an argument that is not what its name says is refused before anything starts", async () => {
   const refused = async (args, re) => {
-    const x = await cx.call("opencode_run", { prompt: "x", worker: "cx", ...args });
+    const x = await cx.call("run", { prompt: "x", worker: "cx", ...args });
     assert.equal(x.isError, true, JSON.stringify(args));
     assert.match(x.text, re);
   };
@@ -804,22 +804,22 @@ await test("a copy of the bridge that a Codex worker starts refuses to run worke
   const r = await cx.result(await cx.run({ prompt: "FAKE:nest", worker: "cx", allow_edits: true }));
   assert.match(r.text, /^NESTED SAID: This copy of the bridge was started by a worker \(job_[a-z0-9]+_\d+\), and a worker does not hand work to other workers\./, r.text);
   // and one that finds the mark in its environment, as under Claude Code or OpenCode
-  const marked = new Server("state-marked", { OPENCODE_BRIDGE_WORKER: "job_abc_1" });
+  const marked = new Server("state-marked", { WORKERS_INSIDE_WORKER: "job_abc_1" });
   await marked.start();
-  const x = await marked.call("opencode_run", { prompt: "FAKE:quick" });
+  const x = await marked.call("run", { prompt: "FAKE:quick" });
   assert.equal(x.isError, true);
   assert.match(x.text, /started by a worker \(job_abc_1\)/);
-  assert.match((await marked.call("opencode_list")).text, /^No job is queued or running\./, "looking still works");
+  assert.match((await marked.call("list")).text, /^No job is queued or running\./, "looking still works");
   marked.stop();
-  const allowed = new Server("state-nested-ok", { OPENCODE_BRIDGE_WORKER: "job_abc_1", OPENCODE_ALLOW_NESTED: "1" });
+  const allowed = new Server("state-nested-ok", { WORKERS_INSIDE_WORKER: "job_abc_1", WORKERS_ALLOW_NESTED: "1" });
   await allowed.start();
   assert.match((await allowed.result(await allowed.run({ prompt: "FAKE:quick" }))).text, /^PONG/);
   allowed.stop();
 });
-await test("OPENCODE_CODEX=0 switches Codex workers off even where CODEX_EXE is set", async () => {
-  const off = new Server("state-codex-off", { OPENCODE_ALLOW_ANY: "", BRIDGE_WORKERS_FILE: codexFile, OPENCODE_CODEX: "0", CODEX_EXE: codexExe });
+await test("WORKERS_CODEX=0 switches Codex workers off even where CODEX_EXE is set", async () => {
+  const off = new Server("state-codex-off", { WORKERS_ALLOW_ANY: "", WORKERS_FILE: codexFile, WORKERS_CODEX: "0", CODEX_EXE: codexExe });
   await off.start();
-  const x = await off.call("opencode_run", { prompt: "x", worker: "cx" });
+  const x = await off.call("run", { prompt: "x", worker: "cx" });
   assert.equal(x.isError, true);
   assert.match(x.text, /^worker "cx": the Codex CLI \(codex\) was not found/);
   off.stop();
@@ -848,15 +848,15 @@ await test("a read-only Claude Code job is denied the tools that write, whatever
   assert.deepEqual(edit.slice(11), ["--append-system-prompt", bridge.CLAUDE_LONG_COMMANDS]);
 });
 
-await test("without OPENCODE_TASKS the newer protocol is unknown, so a client falls back to initialize", async () => {
+await test("without WORKERS_TASKS the newer protocol is unknown, so a client falls back to initialize", async () => {
   const off = new Server("state-tasks-off");
   const r = await off.rpc("server/discover", { _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} } });
   assert.equal(r.error.code, -32601);
   off.stop();
 });
 
-await test("with OPENCODE_TASKS a job is an MCP task: the run returns at once and tasks/get carries the reply", async () => {
-  const t = new Server("state-tasks", { OPENCODE_TASKS: "1" });
+await test("with WORKERS_TASKS a job is an MCP task: the run returns at once and tasks/get carries the reply", async () => {
+  const t = new Server("state-tasks", { WORKERS_TASKS: "1" });
   const meta = (caps = { extensions: { "io.modelcontextprotocol/tasks": {} } }, version = "2026-07-28") => ({
     _meta: { "io.modelcontextprotocol/protocolVersion": version, "io.modelcontextprotocol/clientInfo": { name: "modern", version: "1" }, "io.modelcontextprotocol/clientCapabilities": caps },
   });
@@ -868,11 +868,11 @@ await test("with OPENCODE_TASKS a job is an MCP task: the run returns at once an
   assert.equal((await t.rpc("server/discover", meta({}, "2030-01-01"))).error.code, -32022);
   const tools = (await t.rpc("tools/list", meta())).result;
   assert.equal(tools.resultType, "complete");
-  assert.match(tools.tools[0].description, /^Hands a task to a worker .* as a background task: .* Do not call `opencode_result` to wait for it\. Models: /);
+  assert.match(tools.tools[0].description, /^Hands a task to a worker .* as a background task: .* Do not call `result` to wait for it\. Models: /);
   assert.ok(tools.tools[0].description.length < 2048, String(tools.tools[0].description.length));
   assert.doesNotMatch((await t.rpc("tools/list", meta({}))).result.tools[0].description, /as a background task/);
 
-  const made = (await t.rpc("tools/call", { name: "opencode_run", arguments: { prompt: "FAKE:hang:1500" }, ...meta() })).result;
+  const made = (await t.rpc("tools/call", { name: "run", arguments: { prompt: "FAKE:hang:1500" }, ...meta() })).result;
   assert.equal(made.resultType, "task");
   assert.equal(made.status, "working");
   assert.match(made.taskId, /^job_[a-z0-9]+_\d+(?:-[a-z0-9-]+)?$/);
@@ -891,15 +891,15 @@ await test("with OPENCODE_TASKS a job is an MCP task: the run returns at once an
   assert.equal((await t.rpc("tasks/get", { taskId: "job_nope_1", ...meta() })).error.code, -32602);
 
   // a client without the extension gets the plain reply, with resultType
-  const plain = (await t.rpc("tools/call", { name: "opencode_run", arguments: { prompt: "FAKE:quick" }, ...meta({}) })).result;
+  const plain = (await t.rpc("tools/call", { name: "run", arguments: { prompt: "FAKE:quick" }, ...meta({}) })).result;
   assert.equal(plain.resultType, "complete");
   assert.match(plain.content[0].text, /^started job_/);
 
   // a task that is cancelled ends with what it left, as its result
-  const long = (await t.rpc("tools/call", { name: "opencode_run", arguments: { prompt: "FAKE:hang:60000" }, ...meta() })).result;
+  const long = (await t.rpc("tools/call", { name: "run", arguments: { prompt: "FAKE:hang:60000" }, ...meta() })).result;
   // looking at a running task never waits; the first look says what it is doing, a second one only "do not look"
   const before = Date.now();
-  const look = () => t.rpc("tools/call", { name: "opencode_result", arguments: { job: long.taskId }, ...meta() });
+  const look = () => t.rpc("tools/call", { name: "result", arguments: { job: long.taskId }, ...meta() });
   const first = (await look()).result.content[0].text;
   assert.match(first, /Its reply is delivered to you when it ends\. Do not look again/);
   assert.ok(first.split("\n").length > 1, first);
@@ -949,7 +949,7 @@ await test("the wait is 50 s unless set, and a worker entry is read strictly", (
   assert.equal(bridge.serviceDropped(['{"type":"unknown","message":"Transport: ECONNRESET: The socket connection was closed unexpectedly."}']), true);
   assert.equal(bridge.serviceDropped(['{"name":"APIError","message":"Insufficient balance"}', ""]), false);
   assert.equal(bridge.waitLimit({ env: NaN }), 50, "under the 60 s after which the desktop app drops a call and closes the server");
-  assert.equal(bridge.waitLimit({ env: 600 }), 600, "OPENCODE_WAIT_SECONDS decides");
+  assert.equal(bridge.waitLimit({ env: 600 }), 600, "WORKERS_WAIT_SECONDS decides");
   assert.equal(bridge.readWorker("x", { runs: "opencode" }), null, "an OpenCode worker needs an agent");
   assert.equal(bridge.readWorker("bad name", { runs: "claude", model: "opus" }), null);
   assert.equal(bridge.readWorker("x", { model: "opus" }), null, "no runs: not a worker of the new list");
@@ -978,13 +978,13 @@ await test("two bridges share one worker service, defer config changes until idl
   writeFileSync(join(definitions,"SKILL.md"),"linked skill");
   const dir = join(root,"lean-fake");
   const runLog = () => readFileSync(join(dir, "run.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
-  const env = { FAKE_DIR:dir, OPENCODE_CONFIG_DIR: ocDir, BRIDGE_JOB_CONFIG_DIR: jobs, BRIDGE_JOB_HOME:join(root,"lean-profile") };
+  const env = { FAKE_DIR:dir, OPENCODE_CONFIG_DIR: ocDir, WORKERS_OPENCODE_CONFIG_DIR: jobs, WORKERS_HOME:join(root,"lean-profile") };
   const lean = new Server("state-lean", env), peer = new Server("state-peer", env);
   const ids = await Promise.all([lean.run({prompt:"FAKE:hang:3000"}), peer.run({prompt:"FAKE:quick"})]);
   assert.match((await peer.result(ids[1])).text,/PONG/);
   const count = () => readFileSync(join(dir,"services.log"),"utf8").split("\n").filter(l => l.includes("lean-profile")).length;
-  const contract = JSON.parse(readFileSync(join(env.BRIDGE_JOB_HOME,"job-service.json")));
-  assert.ok(contract.address && contract.env.OPENCODE_DB.startsWith(env.BRIDGE_JOB_HOME));
+  const contract = JSON.parse(readFileSync(join(env.WORKERS_HOME,"job-service.json")));
+  assert.ok(contract.address && contract.env.OPENCODE_DB.startsWith(env.WORKERS_HOME));
   assert.ok(!/password|token/i.test(JSON.stringify(contract)));
   writeFileSync(join(ocDir,"cli.json"), '{"new":true}');
   assert.match((await peer.result(await peer.run({prompt:"FAKE:quick"}))).text,/PONG/);
@@ -1005,7 +1005,7 @@ await test("two bridges share one worker service, defer config changes until idl
   assert.ok(!existsSync(join(jobs,"skills","cycle")));
   const keep = join(root, "keep-workers.json");
   writeFileSync(keep, JSON.stringify({ magicContextInJobs: true, workers: { w: { runs: "opencode", agent: "deepseek-flash" } } }));
-  const kept = new Server("state-kept", { ...env, OPENCODE_ALLOW_ANY: "", BRIDGE_WORKERS_FILE: keep });
+  const kept = new Server("state-kept", { ...env, WORKERS_ALLOW_ANY: "", WORKERS_FILE: keep });
   await kept.result(await kept.run({ prompt: "FAKE:quick" }));
   kept.stop();
   const plain = runLog().at(-1);
@@ -1014,16 +1014,16 @@ await test("two bridges share one worker service, defer config changes until idl
 });
 
 await test("unavailable service falls back to standalone with worker DB; sign-in commands and missing-key errors are scoped", async () => {
-  const fallback = new Server("fallback", { BRIDGE_JOB_HOME:join(root,"fallback-profile"), FAKE_NO_SERVICE:"1" });
+  const fallback = new Server("fallback", { WORKERS_HOME:join(root,"fallback-profile"), FAKE_NO_SERVICE:"1" });
   assert.match((await fallback.result(await fallback.run({prompt:"FAKE:quick"}))).text,/^PONG/);
   const last = JSON.parse(readFileSync(join(fakeDir,"run.log"),"utf8").trim().split("\n").at(-1));
-  assert.ok(last.args.includes("--standalone") && last.db.startsWith(fallback.env.BRIDGE_JOB_HOME));
+  assert.ok(last.args.includes("--standalone") && last.db.startsWith(fallback.env.WORKERS_HOME));
   writeFileSync(`${last.db}.missing`,"fake");
   assert.match((await fallback.result(await fallback.run({prompt:"FAKE:quick"}))).text,/provider "fake".*bridge-auth.mjs/);
   fallback.stop();
-  const srv = new Server("signin", { BRIDGE_JOB_HOME:join(root,"signin-profile") });
+  const srv = new Server("signin", { WORKERS_HOME:join(root,"signin-profile") });
   await srv.rpc("tools/list",{});
-  const db = join(srv.env.BRIDGE_JOB_HOME, "job-service","jobs.db"), helper = join(here,"..","bridge-auth.mjs");
+  const db = join(srv.env.WORKERS_HOME, "job-service","jobs.db"), helper = join(here,"..","bridge-auth.mjs");
   const auth = (...args) => promisify(execFile)(process.execPath,[helper,...args],{env:srv.env,timeout:15000});
   writeFileSync(`${db}.missing`,"fake");
   const before = readFileSync(join(fakeDir,"run.log"),"utf8");
@@ -1041,7 +1041,7 @@ await test("unavailable service falls back to standalone with worker DB; sign-in
     inherited:{runs:"opencode",agent:"deepseek-flash"}, override:{runs:"opencode",agent:"deepseek-flash",model:"openai/gpt"},
     off:{runs:"opencode",disabled:true,model:"other/model"},claude:{runs:"claude",model:"opus"},
   }}));
-  const status = await promisify(execFile)(process.execPath,[helper,"status"],{env:{...srv.env, BRIDGE_WORKERS_FILE:overrideFile}});
+  const status = await promisify(execFile)(process.execPath,[helper,"status"],{env:{...srv.env, WORKERS_FILE:overrideFile}});
   assert.deepEqual(JSON.parse(status.stdout).providers.map(p=>p.id),["fake","openai"]);
   for (const a of [["list"],["login","fake"],["logout","fake"]]) await auth(...a);
   const actions = readFileSync(join(fakeDir,"auth.log"),"utf8").trim().split("\n").map(x=>JSON.parse(x));
@@ -1057,7 +1057,7 @@ await test("unavailable service falls back to standalone with worker DB; sign-in
 
 await test("shutdown interrupts all held sessions even with coordinator admission blocked",async()=>{
   const dir=join(root,"close-fake"), home=join(root,"close-profile");
-  const srv=new Server("close-state",{FAKE_DIR:dir,BRIDGE_JOB_HOME:home});
+  const srv=new Server("close-state",{FAKE_DIR:dir,WORKERS_HOME:home});
   const lock=join(home,"job-service","admission","test-holder");
   try {
     const ids=await Promise.all(Array.from({length:5},()=>srv.run({prompt:"FAKE:hang:60000"})));
@@ -1074,7 +1074,7 @@ await test("shutdown interrupts all held sessions even with coordinator admissio
 });
 await test("refuses a duplicate resume and routes pre-upgrade leftovers to personal mode",async()=>{
   const dir=join(root,"resume-fake"), state=join(root,"resume-check-state");
-  const srv=new Server("resume-check-state",{FAKE_DIR:dir,BRIDGE_JOB_HOME:join(root,"resume-profile")});
+  const srv=new Server("resume-check-state",{FAKE_DIR:dir,WORKERS_HOME:join(root,"resume-profile")});
   try {
     const result=await srv.result(await srv.run({prompt:"FAKE:busy:1"}));
     assert.ok(result.isError); assert.equal(readFileSync(join(dir,"run.log"),"utf8").trim().split("\n").length,1);
@@ -1082,7 +1082,7 @@ await test("refuses a duplicate resume and routes pre-upgrade leftovers to perso
     writeFileSync(join(state,"job_old_1.json"),JSON.stringify({id:"job_old_1",owner:process.pid,started:1,running:1,finished:2,status:"failed",session:ses,magicContext:false}));
     assert.match((await srv.result(await srv.run({prompt:"FAKE:quick",session:ses}))).text,/personal database/);
     const active=join(dir,"active",ses); writeFileSync(active,JSON.stringify({scope:"personal"}));
-    await srv.call("opencode_cancel",{job:"job_old_1"}); assert.ok(!existsSync(active));
+    await srv.call("cancel",{job:"job_old_1"}); assert.ok(!existsSync(active));
   } finally { srv.stop(); }
 });
 
@@ -1092,18 +1092,18 @@ await test("a label becomes the tail of the job id; the job answers to both form
   assert.equal(bridge.labelSlug("x".repeat(40) + " y"), "x".repeat(32));
   assert.equal(bridge.labelSlug("a".repeat(31) + " b c"), "a".repeat(31), "no hyphen left at the cut");
   for (const none of ["", "   ", "!!!", undefined, 7, null]) assert.equal(bridge.labelSlug(none), "");
-  const srv = new Server("label-state", { FAKE_DIR: join(root, "label-fake"), BRIDGE_JOB_HOME: join(root, "label-profile") });
-  const peer = new Server("label-state", { FAKE_DIR: join(root, "label-fake"), BRIDGE_JOB_HOME: join(root, "label-profile") });
+  const srv = new Server("label-state", { FAKE_DIR: join(root, "label-fake"), WORKERS_HOME: join(root, "label-profile") });
+  const peer = new Server("label-state", { FAKE_DIR: join(root, "label-fake"), WORKERS_HOME: join(root, "label-profile") });
   try {
-    const text = (await srv.call("opencode_run", { prompt: "FAKE:hang:4000", label: "Card fixes" })).text;
+    const text = (await srv.call("run", { prompt: "FAKE:hang:4000", label: "Card fixes" })).text;
     const id = /started ([a-z0-9_-]+)/.exec(text)[1];
     assert.match(id, /^job_[a-z0-9]+_1-card-fixes$/);
     const bare = id.replace(/-.*/, "");
     assert.ok(existsSync(join(root, "label-state", id + ".json")), "the state file carries the full id");
-    await until("it to run", async () => new RegExp("^" + id + " running", "m").test((await srv.call("opencode_list")).text), 30000);
-    assert.match((await srv.call("opencode_result", { job: bare, wait_seconds: 0 })).text, new RegExp("^" + id + " "), "the bare id finds it, the answer names it in full");
-    assert.match((await peer.call("opencode_result", { job: bare, wait_seconds: 0 })).text, new RegExp("^" + id + " "), "from another session too");
-    assert.match((await srv.call("opencode_cancel", { job: bare })).text, new RegExp(id));
+    await until("it to run", async () => new RegExp("^" + id + " running", "m").test((await srv.call("list")).text), 30000);
+    assert.match((await srv.call("result", { job: bare, wait_seconds: 0 })).text, new RegExp("^" + id + " "), "the bare id finds it, the answer names it in full");
+    assert.match((await peer.call("result", { job: bare, wait_seconds: 0 })).text, new RegExp("^" + id + " "), "from another session too");
+    assert.match((await srv.call("cancel", { job: bare })).text, new RegExp(id));
     assert.match((await srv.result(id)).text, /cancelled/);
     const plain = await srv.run({ prompt: "FAKE:quick" });
     assert.match(plain, /^job_[a-z0-9]+_2$/);
@@ -1117,7 +1117,7 @@ await test("a label becomes the tail of the job id; the job answers to both form
 
 await test("standalone runs overlap when the service cannot start; past the chain limit a newcomer waits instead of failing", async () => {
   const dir = join(root, "par-fake");
-  const env = { FAKE_DIR: dir, BRIDGE_JOB_HOME: join(root, "par-profile"), FAKE_NO_SERVICE: "1" };
+  const env = { FAKE_DIR: dir, WORKERS_HOME: join(root, "par-profile"), FAKE_NO_SERVICE: "1" };
   const runs = () => (existsSync(join(dir, "run.log")) ? readFileSync(join(dir, "run.log"), "utf8").trim().split("\n").length : 0);
   const srv = new Server("par-state", env);
   try {
@@ -1132,7 +1132,7 @@ await test("standalone runs overlap when the service cannot start; past the chai
   } finally {
     srv.stop();
   }
-  const late = new Server("par-late", { ...env, BRIDGE_STANDALONE_CHAIN_MS: "1" });
+  const late = new Server("par-late", { ...env, WORKERS_OPENCODE_STANDALONE_CHAIN_MS: "1" });
   try {
     const a = await late.run({ prompt: "FAKE:hang:5000" });
     await until("its run", () => runs() === 3, 30000);
@@ -1147,7 +1147,7 @@ await test("standalone runs overlap when the service cannot start; past the chai
     assert.equal(runs(), 3, "the newcomer has not started");
     const c = await late.run({ prompt: "FAKE:quick" });
     await sleep(1500);
-    assert.match((await late.call("opencode_cancel", { job: c })).text, /cancel/i);
+    assert.match((await late.call("cancel", { job: c })).text, /cancel/i);
     assert.match((await late.result(c)).text, /cancelled/, "a waiting job can be cancelled");
     assert.match((await late.result(b)).text, /^PONG/);
     assert.match((await late.result(a)).text, /^woke up/);
@@ -1158,7 +1158,7 @@ await test("standalone runs overlap when the service cannot start; past the chai
 
 await test("a session no job here remembers is looked up in the database before it is continued, standalone too", async () => {
   const dir = join(root, "get-fake");
-  const env = { FAKE_DIR: dir, BRIDGE_JOB_HOME: join(root, "get-profile"), FAKE_NO_SERVICE: "1" };
+  const env = { FAKE_DIR: dir, WORKERS_HOME: join(root, "get-profile"), FAKE_NO_SERVICE: "1" };
   const first = new Server("get-one", env);
   const ses = fakeSession((await first.result(await first.run({ prompt: "FAKE:quick" }))).text);
   first.stop();
@@ -1171,7 +1171,7 @@ await test("a session no job here remembers is looked up in the database before 
     next.stop();
   }
   const dir2 = join(root, "get-fake-service");
-  const shared = { FAKE_DIR: dir2, BRIDGE_JOB_HOME: join(root, "get-profile-service") };
+  const shared = { FAKE_DIR: dir2, WORKERS_HOME: join(root, "get-profile-service") };
   const one = new Server("get-three", shared);
   const ses2 = fakeSession((await one.result(await one.run({ prompt: "FAKE:quick" }))).text);
   one.stop();
@@ -1186,7 +1186,7 @@ await test("a session no job here remembers is looked up in the database before 
 
 await test("closing does not wait for an interrupt that hangs: the session stays on its lease", async () => {
   const dir = join(root, "deadline-fake"), home = join(root, "deadline-profile");
-  const srv = new Server("deadline-state", { FAKE_DIR: dir, BRIDGE_JOB_HOME: home, OPENCODE_SHUTDOWN_MS: "1500" });
+  const srv = new Server("deadline-state", { FAKE_DIR: dir, WORKERS_HOME: home, WORKERS_SHUTDOWN_MS: "1500" });
   try {
     const id = await srv.run({ prompt: "FAKE:hang:60000" });
     await until("its session", () => {
@@ -1211,9 +1211,52 @@ await test("closing does not wait for an interrupt that hangs: the session stays
   }
 });
 
+// ---- 4.0.0: the old names are gone, and an installation that was not migrated is told so ----
+await test("the tool names and variables of before 4.0.0 are not answered or read", async () => {
+  const srv = new Server("state-old-names", { OPENCODE_WAIT_SECONDS: "1500", OPENCODE_STATE_DIR: join(root, "state-old-var"), OPENCODE_MAX_CONCURRENT: "1" });
+  try {
+    await srv.start();
+    for (const name of ["opencode_run", "opencode_result", "opencode_cancel", "opencode_list"]) {
+      const r = await srv.rpc("tools/call", { name, arguments: {} });
+      assert.match(r.error?.message || "", /^unknown tool opencode_/, name);
+    }
+    const list = (await srv.call("list")).text;
+    assert.match(list, /the machine: 0\/10 places held/);
+    assert.match(list, /one `result` call waits up to 50 s\.$/);
+    assert.equal(existsSync(join(root, "state-old-var")), false, "the old variable names no folder");
+  } finally {
+    srv.stop();
+  }
+});
+
+await test("an installation that was not migrated: list says so, run is refused, and the old folder is not read", async () => {
+  const home = join(root, "old-home");
+  const old = join(home, ".config", "opencode-bridge");
+  mkdirSync(old, { recursive: true });
+  // a worker list in the old folder, which must not be offered
+  writeFileSync(join(old, "workers.json"), JSON.stringify({ workers: { "only-in-old": { runs: "opencode", agent: "x" } } }));
+  const srv = new Server("state-unmigrated", { HOME: home, USERPROFILE: home, WORKERS_HOME: undefined, WORKERS_FILE: undefined, WORKERS_ALLOW_ANY: "" });
+  try {
+    await srv.start();
+    const list = (await srv.call("list")).text;
+    assert.match(list, /^NOT MIGRATED: This installation has not been migrated to 4\.0\.0/);
+    assert.ok(list.includes(old) && !list.includes("only-in-old"), list);
+    const r = await srv.call("run", { prompt: "x" });
+    assert.equal(r.isError, true);
+    assert.match(r.text, /^This installation has not been migrated to 4\.0\.0.*Run the setup once/s);
+    await srv.rpc("tools/list", {});
+    assert.equal(existsSync(join(home, ".config", "claude-workers")), false, "nothing makes the new folder before the setup has moved the old one");
+    // once the folder is there (the setup moved it) nothing more is said
+    renameSync(old, join(home, ".config", "claude-workers"));
+    assert.doesNotMatch((await srv.call("list")).text, /NOT MIGRATED/);
+  } finally {
+    srv.stop();
+  }
+});
+
 await test("the coordination regressions (test/coordination.mjs)", async () => {
   const env = { ...process.env };
-  for (const k of ["OPENCODE_BRIDGE_NO_MAIN", "OPENCODE_STATE_DIR", "OPENCODE_CLAUDE", "BRIDGE_JOB_HOME"]) delete env[k];
+  for (const k of ["WORKERS_NO_MAIN", "WORKERS_STATE_DIR", "WORKERS_CLAUDE", "WORKERS_HOME"]) delete env[k];
   const { stdout } = await promisify(execFile)(process.execPath, [join(here, "coordination.mjs")], { env, timeout: 240000 });
   assert.match(stdout, /coordination regression tests passed/);
 });

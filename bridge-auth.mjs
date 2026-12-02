@@ -1,9 +1,9 @@
-// Worker sign-in entry point, also called by Config Studio. The only input for a key is
+// Worker sign-in entry point, also called by Workers Studio. The only input for a key is
 // stdin; never put it in argv, the contract, diagnostics, an environment variable or a log.
 import { spawn } from "node:child_process";
 import { readFileSync, existsSync } from "node:fs";
 import { dirname } from "node:path";
-import { api, availableProviders, configModel, environment, findOpencode, integrations, paths, pruneArchived, signInStatus, targetArgs, using, workerFile } from "./job-service.mjs";
+import { api, availableProviders, configModel, environment, findOpencode, integrations, paths, pruneArchived, signInStatus, targetArgs, unmigrated, using, workerFile } from "./job-service.mjs";
 
 const [action, provider, ...extra] = process.argv.slice(2);
 const valid = /^[A-Za-z0-9][A-Za-z0-9_.-]*$/;
@@ -18,7 +18,7 @@ async function main() {
       const rows = await integrations(svc, cwd);
       const available = await availableProviders(svc,cwd);
       const file = existsSync(workerFile) ? JSON.parse(readFileSync(workerFile, "utf8")) : {};
-      const workers = file.workers ?? { default: { runs: "opencode", agent: process.env.OPENCODE_AGENT || "deepseek-flash" } };
+      const workers = file.workers ?? { default: { runs: "opencode", agent: process.env.WORKERS_OPENCODE_AGENT || "deepseek-flash" } };
       const names = new Set();
       const agents = svc ? (await api(svc, `/api/agent?directory=${encodeURIComponent(cwd)}`)).data : [];
       const fallback = svc ? (await api(svc, `/api/model/default?directory=${encodeURIComponent(cwd)}`).catch(() => null))?.data : null;
@@ -26,7 +26,7 @@ async function main() {
         if (w.disabled || w.runs !== "opencode") continue;
         const live = agents.find(a => a.id === w.agent)?.model;
         const ref = w.model || (live?.providerID && `${live.providerID}/${live.id}`) || configModel(w.agent) ||
-          (fallback?.providerID && `${fallback.providerID}/${fallback.id}`) || process.env.OPENCODE_MODEL || "deepseek/deepseek-flash";
+          (fallback?.providerID && `${fallback.providerID}/${fallback.id}`) || process.env.WORKERS_OPENCODE_MODEL || "deepseek/deepseek-flash";
         if (valid.test(ref.split("/")[0])) names.add(ref.split("/")[0]);
       }
       // Project only public state; integration connection labels/addresses are not needed.
@@ -62,6 +62,6 @@ async function main() {
 }
 try { await main(); } catch {
   // In particular, syntax/HTTP errors must never echo config values or secret input.
-  console.error("Worker sign-in command failed. Check the worker configuration and service. Usage: node bridge-auth.mjs list | login PROVIDER | logout PROVIDER | prune DAYS");
+  console.error(unmigrated() || "Worker sign-in command failed. Check the worker configuration and service. Usage: node bridge-auth.mjs list | login PROVIDER | logout PROVIDER | prune DAYS");
   process.exitCode = 1;
 }

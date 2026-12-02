@@ -1,9 +1,9 @@
 #!/usr/bin/env node
-// Minimal stdio MCP server: delegates a task to an OpenCode agent (default deepseek-flash)
-// by running `opencode run --agent <agent>`. No dependencies.
+// Minimal stdio MCP server: hands a task to one of the user's workers (an OpenCode agent, by running
+// `opencode run --agent <agent>`, the Claude Code CLI or the Codex CLI). No dependencies.
 //
-// Jobs are shared between server instances through a state folder (OPENCODE_STATE_DIR, default
-// <tmp>/opencode-agent): every job writes <id>.json (status, session, progress, the capped reply) and
+// Jobs are shared between server instances through a state folder (WORKERS_STATE_DIR, default
+// <tmp>/claude-workers): every job writes <id>.json (status, session, progress, the capped reply) and
 // <id>.jsonl (OpenCode's raw event stream). Any instance can answer, list or cancel any job, and a reply
 // never carries the raw log: a timed-out or failed job returns a short summary plus the log's path.
 //
@@ -14,7 +14,7 @@ import { execFile, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, utimesSync, watchFile, writeFileSync } from "node:fs";
 import * as profile from "./job-service.mjs";
-import { ancestors, birth, ownsPort, sameBirth } from "./process-identity.mjs";
+import { alive, ancestors, birth, instanceAlive, ownsPort, sameBirth } from "./process-identity.mjs";
 import { fileURLToPath } from "node:url";
 export { withoutMagic } from "./job-service.mjs";
 import { createInterface } from "node:readline";
@@ -26,7 +26,7 @@ const OPENCODE_EXE = profile.findOpencode();
 // Claude Code's own CLI as a second kind of worker: model "claude-code/<alias>" runs `claude -p`.
 function findClaude() {
   // the switch comes first: "off" holds whatever else is set
-  if (process.env.OPENCODE_CLAUDE === "0") return "";
+  if (process.env.WORKERS_CLAUDE === "0") return "";
   if (process.env.CLAUDE_EXE) return process.env.CLAUDE_EXE;
   const names = process.platform === "win32" ? ["claude.exe"] : ["claude"];
   const dirs = [...(process.env.PATH || "").split(delimiter), join(homedir(), ".local", "bin"), join(homedir(), ".claude", "local")];
@@ -45,7 +45,7 @@ const CLAUDE_SESSION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 
 // OpenAI's Codex CLI as a third kind of worker: `codex exec --json`, on the user's ChatGPT plan or API key.
 function findCodex() {
-  if (process.env.OPENCODE_CODEX === "0") return "";
+  if (process.env.WORKERS_CODEX === "0") return "";
   if (process.env.CODEX_EXE) return process.env.CODEX_EXE;
   // a .cmd shim (npm on Windows) can't be spawned directly: CODEX_EXE names the real executable then
   const name = process.platform === "win32" ? "codex.exe" : "codex";
@@ -61,22 +61,22 @@ const CODEX_MODEL = /^[A-Za-z0-9][\w.:-]*$/;
 // Where Codex keeps what it is signed in to, its sessions and the images it generates.
 const codexHome = () => process.env.CODEX_HOME || join(homedir(), ".codex");
 const IMAGE_FILE = /\.(png|jpe?g|gif|webp)$/i;
-const DEFAULT_AGENT = process.env.OPENCODE_AGENT || "deepseek-flash";
+const DEFAULT_AGENT = process.env.WORKERS_OPENCODE_AGENT || "deepseek-flash";
 
 // ---- workers: the one list of what a caller may run ----
 // A caller (Claude) sees and can run only the workers the user set up, each picked by name with `worker`. A worker
-// runs an OpenCode agent, Claude Code itself, or the Codex CLI ({ "runs": "codex", "model": "gpt-6.2-sol" }). The list is ~/.config/opencode-bridge/workers.json
-// (BRIDGE_WORKERS_FILE), edited on Workers Studio's Workers page:
+// runs an OpenCode agent, Claude Code itself, or the Codex CLI ({ "runs": "codex", "model": "gpt-6.2-sol" }). The list is ~/.config/claude-workers/workers.json
+// (WORKERS_FILE), edited on Workers Studio's Workers page:
 // { "default": "deepseek-flash", "workers": {
 //     "deepseek-flash": { "runs": "opencode", "agent": "deepseek-flash", "effort": "high", "description": "…" },
 //     "cc-reviewer":    { "runs": "claude", "model": "opus", "effort": "high", "readOnly": true, "instructions": "…" } } }
 // An OpenCode worker may also name a `model` (provider/id) to run its agent on. While the file does not exist the
 // list is one OpenCode worker for the default agent plus the older Claude workers file (~/.claude/claude-workers.json),
-// so an install from before the list keeps working. OPENCODE_ALLOW_ANY=1 brings back the older behaviour, where
+// so an install from before the list keeps working. WORKERS_ALLOW_ANY=1 brings back the older behaviour, where
 // any OpenCode agent or model can be asked for with `agent` and `model`.
-const ALLOW_ANY = process.env.OPENCODE_ALLOW_ANY === "1";
+const ALLOW_ANY = process.env.WORKERS_ALLOW_ANY === "1";
 const WORKERS_FILE = profile.workerFile;
-const LEGACY_WORKERS_FILE = process.env.CLAUDE_WORKERS_FILE || join(homedir(), ".claude", "claude-workers.json");
+const LEGACY_WORKERS_FILE = process.env.WORKERS_CLAUDE_FILE || join(homedir(), ".claude", "claude-workers.json");
 const CLAUDE_ALIASES = ["fable", "opus", "sonnet", "haiku"];
 const WORKER_NAME = /^[A-Za-z0-9][\w.-]*$/;
 const mtimeOf = (file) => {
@@ -139,7 +139,7 @@ function workerSet() {
 }
 // The Claude Code workers alone, by name (what `agent` could name before there was one list).
 const workers = () => (CLAUDE_EXE ? Object.fromEntries(Object.entries(workerSet().list).filter(([, w]) => w.runs === "claude")) : {});
-// `_w` is the worker a call was resolved to; without it (OPENCODE_ALLOW_ANY) the arguments say what runs.
+// `_w` is the worker a call was resolved to; without it (WORKERS_ALLOW_ANY) the arguments say what runs.
 const codexWorkers = () => (CODEX_EXE ? Object.fromEntries(Object.entries(workerSet().list).filter(([, w]) => w.runs === "codex")) : {});
 // What runs a call: "opencode", "claude" or "codex". A UUID session with nothing else to go by is Codex's when the
 // job that ran it was a Codex one, else Claude Code's.
@@ -184,7 +184,7 @@ function codexEnv(cwd) {
   const env = { ...process.env, PWD: cwd };
   delete env.OPENCODE_PASSWORD;
   delete env.OPENCODE_SERVER_PASSWORD;
-  for (const k of Object.keys(env)) if (/^(CLAUDE|ANTHROPIC_|BRIDGE_PROVIDER_)/i.test(k)) delete env[k];
+  for (const k of Object.keys(env)) if (/^(CLAUDE|ANTHROPIC_|WORKERS_PROVIDER_)/i.test(k)) delete env[k];
   return env;
 }
 // What a read-only job is told. A Codex worker's image tool saves under Codex's own folder, which is not the task's.
@@ -270,8 +270,8 @@ function claudeEnv(cwd) {
 // Read-only jobs run without --auto, so an agent whose edits and shell commands are "ask" can't change anything:
 // OpenCode rejects every ask when nobody can answer. Such an agent serves both kinds of job. An older install's
 // separate read-only twin (<agent>-ro, edits denied) is still used when it exists.
-const READONLY_AGENT = process.env.OPENCODE_READONLY_AGENT || `${DEFAULT_AGENT}-ro`;
-const MODEL = process.env.OPENCODE_MODEL || "deepseek/deepseek-flash";
+const READONLY_AGENT = process.env.WORKERS_OPENCODE_READONLY_AGENT || `${DEFAULT_AGENT}-ro`;
+const MODEL = process.env.WORKERS_OPENCODE_MODEL || "deepseek/deepseek-flash";
 const MIN = 60 * 1000;
 // A setting that is no number (a typo in the server's registration) falls back to its default. As NaN it would do
 // worse than be ignored: no job would ever get a place, or every job would time out the moment it started.
@@ -283,26 +283,26 @@ export function envNumber(name, fallback, min = 0, env = process.env) {
 }
 // Wall-clock backstop per job, and the longer a job may go without a single event from OpenCode.
 // A full build or test run inside one tool call can be silent for many minutes, so the idle limit is generous.
-const TIMEOUT_MS = envNumber("OPENCODE_TIMEOUT_MS", 60 * MIN, 1);
-const IDLE_MS = envNumber("OPENCODE_IDLE_MS", 20 * MIN, 1);
+const TIMEOUT_MS = envNumber("WORKERS_TIMEOUT_MS", 60 * MIN, 1);
+const IDLE_MS = envNumber("WORKERS_IDLE_MS", 20 * MIN, 1);
 // While a tool call is in flight (a shell running a build), or a background command the worker started is still
 // running after its turn ended, silence is expected, so a longer idle limit applies.
-const TOOL_IDLE_MS = envNumber("OPENCODE_TOOL_IDLE_SECONDS", 45 * 60, 1) * 1000;
+const TOOL_IDLE_MS = envNumber("WORKERS_TOOL_IDLE_SECONDS", 45 * 60, 1) * 1000;
 // OpenCode's event stream reports a tool call only when it ends: a silent job is asked this often what it is doing.
-const PROBE_MS = Math.max(250, envNumber("OPENCODE_PROBE_MS", 30000));
+const PROBE_MS = Math.max(250, envNumber("WORKERS_OPENCODE_PROBE_MS", 30000));
 const MAX_TIMEOUT_MS = 4 * 60 * MIN;
-const MAX_CONCURRENT = Math.max(1, Math.floor(envNumber("OPENCODE_MAX_CONCURRENT", 10, 1)));
+const MAX_CONCURRENT = Math.max(1, Math.floor(envNumber("WORKERS_MAX_CONCURRENT", 10, 1)));
 // a reply keeps its head, its tail and the footer: below this there is no room for them
-const MAX_REPLY = Math.max(2000, envNumber("OPENCODE_MAX_REPLY_CHARS", 20000, 1));
+const MAX_REPLY = Math.max(2000, envNumber("WORKERS_MAX_REPLY_CHARS", 20000, 1));
 const LAST_TEXT = 2000;
 const KEEP_MS = 24 * 60 * MIN;
 // The state folder holds what jobs were asked and what they answered. Where the temp folder is one for all users
 // (Linux's /tmp) it is made for this user alone, and a folder of that name that belongs to someone else is not
 // used: this user's own, with the user id in its name, is.
 function stateDir() {
-  const dir = process.env.OPENCODE_STATE_DIR || join(tmpdir(), "opencode-agent");
+  const dir = process.env.WORKERS_STATE_DIR || join(tmpdir(), "claude-workers");
   mkdirSync(dir, { recursive: true, mode: 0o700 });
-  if (process.platform === "win32" || process.env.OPENCODE_STATE_DIR || typeof process.getuid !== "function") return dir;
+  if (process.platform === "win32" || process.env.WORKERS_STATE_DIR || typeof process.getuid !== "function") return dir;
   try {
     const st = statSync(dir);
     if (st.uid !== process.getuid()) {
@@ -318,7 +318,7 @@ function stateDir() {
 }
 const STATE_DIR = stateDir();
 // Job files (state, raw event log) older than this many days are deleted when a server starts; 0 keeps them all.
-const KEEP_DAYS = Number(process.env.OPENCODE_KEEP_DAYS ?? 3);
+const KEEP_DAYS = Number(process.env.WORKERS_KEEP_DAYS ?? 3);
 function pruneFiles(now = Date.now()) {
   if (!(KEEP_DAYS > 0)) return 0;
   let n = 0;
@@ -348,25 +348,25 @@ function pruneFiles(now = Date.now()) {
   return n;
 }
 
-// ---- how long one opencode_result call may wait ----
+// ---- how long one result call may wait ----
 // A wait is one tool call, and a tool call that is waiting costs the caller nothing, where every repeated call costs
 // one model request with the whole conversation read again. So the longer one call may wait, the better, up to what
 // the client allows.
-const WAIT_ENV = Number(process.env.OPENCODE_WAIT_SECONDS);
+const WAIT_ENV = Number(process.env.WORKERS_WAIT_SECONDS);
 let clientName = "";
-// 50 s unless OPENCODE_WAIT_SECONDS says otherwise. A longer default was tried (3.0.0) and withdrawn: the Claude
+// 50 s unless WORKERS_WAIT_SECONDS says otherwise. A longer default was tried (3.0.0) and withdrawn: the Claude
 // desktop app gives up on a tool call after about 60 s and then closes the server, which cancels every job it runs.
 // The CLI does wait longer (a 154 s wait worked there), so a long wait is something to switch on, not the default.
 export function waitLimit({ env = WAIT_ENV } = {}) {
   return Number.isFinite(env) && env > 0 ? env : 50;
 }
-const PROGRESS_MS = Math.max(250, envNumber("OPENCODE_PROGRESS_MS", 20000));
+const PROGRESS_MS = Math.max(250, envNumber("WORKERS_PROGRESS_MS", 20000));
 
 // ---- job slots, shared by every server instance on this machine ----
-// OPENCODE_MAX_CONCURRENT jobs run at once machine-wide (all Claude sessions together), and at most
-// OPENCODE_LOCAL_CONCURRENT at once on any one local model, which a local server mostly runs one request at a time.
+// WORKERS_MAX_CONCURRENT jobs run at once machine-wide (all Claude sessions together), and at most
+// WORKERS_LOCAL_CONCURRENT at once on any one local model, which a local server mostly runs one request at a time.
 // A slot is a file created exclusively in <state>/slots; a slot whose owner process has exited is free again.
-const LOCAL_CONCURRENT = Math.max(1, Math.floor(envNumber("OPENCODE_LOCAL_CONCURRENT", 6, 1)));
+const LOCAL_CONCURRENT = Math.max(1, Math.floor(envNumber("WORKERS_LOCAL_CONCURRENT", 6, 1)));
 const SLOT_DIR = join(STATE_DIR, "slots");
 mkdirSync(SLOT_DIR, { recursive: true });
 const held = new Map(); // slot path -> the job it is held for
@@ -432,7 +432,7 @@ function holders(pool) {
     return [];
   }
 }
-// Frees the slots a job holds (opencode_cancel on a holder that cannot release them itself).
+// Frees the slots a job holds (`cancel` on a holder that cannot release them itself).
 function freeSlots(jobId) {
   let n = 0;
   try {
@@ -512,7 +512,7 @@ async function limited(job, local, fn) {
   let all = null, own = null;
   try {
     while (!job.cancelled) {
-      // another session's opencode_cancel reaches a queued job through its cancel file
+      // another session's `cancel` reaches a queued job through its cancel file
       if (cancelAsked(job.state.id)) {
         job.cancelled = true;
         finish(job, "cancelled", "cancelled before it started (asked by another session)");
@@ -527,7 +527,7 @@ async function limited(job, local, fn) {
       }
       const who = holders(local && !own ? local : "all");
       const why = (local && !own ? `waiting: ${LOCAL_CONCURRENT} job(s) already on this local model` : `waiting: ${MAX_CONCURRENT} jobs already running on this machine`) +
-        (who.length ? `: ${who.join(", ")}. opencode_cancel on one of these ids frees its place` : "");
+        (who.length ? `: ${who.join(", ")}. \`cancel\` on one of these ids frees its place` : "");
       if (job.state.waiting !== why) {
         job.state.waiting = why;
         job.state.waitPool = local && !own ? local : "all";
@@ -557,16 +557,16 @@ process.on("exit", () => {
 
 const EFFORT_LADDER = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 const FALLBACK_EFFORTS = ["none", "low", "high", "max"];
-// OpenCode's own free models (opencode provider, "-free" or zero cost) are left out unless OPENCODE_INCLUDE_FREE=1.
+// OpenCode's own free models (opencode provider, "-free" or zero cost) are left out unless WORKERS_OPENCODE_INCLUDE_FREE=1.
 // Zero cost alone is not "free": subscription and local providers report $0 too, and are kept.
-const INCLUDE_FREE = process.env.OPENCODE_INCLUDE_FREE === "1";
+const INCLUDE_FREE = process.env.WORKERS_OPENCODE_INCLUDE_FREE === "1";
 // Optional regex on "provider/id" to hide more models, e.g. "-(fast|flex|ultrafast)$|^openai/gpt-5".
 // It also refuses a job that asks for such a model, by name, by alias or through an agent's own model: hiding a model
 // from the description alone does not stop a caller that names it.
-const EXCLUDE_RE = process.env.OPENCODE_MODEL_EXCLUDE ? new RegExp(process.env.OPENCODE_MODEL_EXCLUDE, "i") : null;
+const EXCLUDE_RE = process.env.WORKERS_OPENCODE_MODEL_EXCLUDE ? new RegExp(process.env.WORKERS_OPENCODE_MODEL_EXCLUDE, "i") : null;
 // The same switch, but changeable while the server runs: a JSON file {"blocked": ["provider/id", ...]} read again whenever
 // it changes (checked on every call, no restart). Exact "provider/id" names, any case. A missing or unreadable file blocks nothing.
-const BLOCK_FILE = process.env.OPENCODE_BLOCKLIST || join(homedir(), ".config", "opencode-bridge", "blocked-models.json");
+const BLOCK_FILE = process.env.WORKERS_OPENCODE_BLOCKLIST || join(homedir(), ".config", "claude-workers", "blocked-models.json");
 let blockMtime = -1;
 let blocked = new Set();
 function blockedRefs() {
@@ -590,11 +590,11 @@ function blockedRefs() {
   }
   return blocked;
 }
-// Why a model is switched off: "OPENCODE_MODEL_EXCLUDE", "the blocklist", or "" when it is not.
+// Why a model is switched off: "WORKERS_OPENCODE_MODEL_EXCLUDE", "the blocklist", or "" when it is not.
 function offReason(ref) {
   const r = String(ref || "");
   if (!r) return "";
-  if (EXCLUDE_RE?.test(r)) return "OPENCODE_MODEL_EXCLUDE";
+  if (EXCLUDE_RE?.test(r)) return "WORKERS_OPENCODE_MODEL_EXCLUDE";
   if (blockedRefs().has(r.toLowerCase())) return "the blocklist";
   return "";
 }
@@ -783,7 +783,7 @@ function refreshCatalog() {
 
 // A model's line and version: "claude-opus-4-5-20251101" -> line "claude-opus", version [4,5], date 20251101;
 // "gpt-6.2-sol-fast" -> line "gpt-sol-fast", version [6,2]. Only the newest version of each line is listed.
-const KEEP_OLD = process.env.OPENCODE_KEEP_OLD_MODELS === "1";
+const KEEP_OLD = process.env.WORKERS_OPENCODE_KEEP_OLD_MODELS === "1";
 function lineOf(m) {
   const line = [];
   const version = [];
@@ -901,7 +901,7 @@ function resolveModel(args) {
   return name === DEFAULT_AGENT || name === READONLY_AGENT ? MODEL : catalog?.defaultModel || MODEL;
 }
 
-// The refusal for a model that OPENCODE_MODEL_EXCLUDE or the blocklist file switches off, with the models of the same provider that are left, or any others when that provider has none.
+// The refusal for a model that WORKERS_OPENCODE_MODEL_EXCLUDE or the blocklist file switches off, with the models of the same provider that are left, or any others when that provider has none.
 function switchedOff(ref) {
   const provider = String(ref).split("/")[0];
   const same = shownModels().filter((x) => x.ref.split("/")[0] === provider);
@@ -1128,7 +1128,7 @@ function useWorker(a) {
 const TOOL_TAIL = () =>
   "A new session starts with NO context: put everything it needs in `prompt` (paths, goal, constraints, output format). Pass `session` to continue an earlier one instead. " +
   "Without `allow_edits` the job is read-only (enforced, not just asked): it can read, search and run read-only commands. " +
-  `At most ${MAX_CONCURRENT} jobs run at once on this machine and ${LOCAL_CONCURRENT} per local model; more queue (\`opencode_list\` shows them). A job stops after \`timeout_seconds\` (default ${TIMEOUT_MS / 1000}), or \`idle_seconds\` without output (default ${IDLE_MS / 1000}; ${TOOL_IDLE_MS / 1000} while a tool call such as a build is in flight, or a background command the worker started is still running). A worker may move a long build to the background and end its turn: the job stays open while that command runs, and its session goes on by itself when the command ends. Give a job whose builds can be silent for longer than that a larger \`tool_idle_seconds\` and \`timeout_seconds\`.`;
+  `At most ${MAX_CONCURRENT} jobs run at once on this machine and ${LOCAL_CONCURRENT} per local model; more queue (\`list\` shows them). A job stops after \`timeout_seconds\` (default ${TIMEOUT_MS / 1000}), or \`idle_seconds\` without output (default ${IDLE_MS / 1000}; ${TOOL_IDLE_MS / 1000} while a tool call such as a build is in flight, or a background command the worker started is still running). A worker may move a long build to the background and end its turn: the job stays open while that command runs, and its session goes on by itself when the command ends. Give a job whose builds can be silent for longer than that a larger \`tool_idle_seconds\` and \`timeout_seconds\`.`;
 const COMMON_PROPS = () => ({
   prompt: { type: "string", description: "Full, self-contained task description." },
   directory: { type: "string", description: "Working directory for the worker (absolute path). Defaults to this server's cwd." },
@@ -1148,9 +1148,9 @@ const buildWorkerTool = () => {
   const { list, def } = workerSet();
   const { prompt, ...rest } = COMMON_PROPS();
   return {
-    name: "opencode_run",
+    name: "run",
     description:
-      "Hands a task to a worker (another model working on its own) and returns AT ONCE with a job id. Get the answer, and its session id, with ONE `opencode_result` call, which waits until the job ends; to run several, start them all, then pass every id to it as `jobs`. " +
+      "Hands a task to a worker (another model working on its own) and returns AT ONCE with a job id. Get the answer, and its session id, with ONE `result` call, which waits until the job ends; to run several, start them all, then pass every id to it as `jobs`. " +
       "The workers are the ones the user set up, listed under `worker`: nothing else can be run, and each line says whether it uses the Claude plan. " +
       TOOL_TAIL(),
     inputSchema: {
@@ -1175,17 +1175,17 @@ const buildWorkerTool = () => {
 };
 
 const buildTool = () => (ALLOW_ANY ? buildOpenTool() : buildWorkerTool());
-// OPENCODE_ALLOW_ANY=1: every OpenCode model and agent is listed and can be asked for.
+// WORKERS_ALLOW_ANY=1: every OpenCode model and agent is listed and can be asked for.
 const buildOpenTool = () => ({
-  name: "opencode_run",
+  name: "run",
   description:
     workersText() +
-    "Starts a task on another model and returns AT ONCE with a job id. Not a Claude Code background task: no notification comes when it ends; wait for the answer (and its session id) by calling `opencode_result` until it is done. To run several, start them all, then pass every id to `opencode_result` as `jobs`. " +
+    "Starts a task on another model and returns AT ONCE with a job id. Not a Claude Code background task: no notification comes when it ends; wait for the answer (and its session id) by calling `result` until it is done. To run several, start them all, then pass every id to `result` as `jobs`. " +
     "Models: OpenCode's (default DeepSeek Flash; any other via `model`, listed in its description), or Claude Code itself via `model` claude-code/fable, opus, sonnet or haiku (" +
     "your Claude plan, Claude Code's tools and CLAUDE.md, no MCP servers). " +
     "A new session starts with NO context: put everything it needs in `prompt` (paths, goal, constraints, output format). Pass `session` to continue an earlier one instead. " +
     "Without `allow_edits` the job is read-only (enforced, not just asked): it can read, search and run read-only commands. " +
-    `At most ${MAX_CONCURRENT} jobs run at once on this machine and ${LOCAL_CONCURRENT} per local model; more queue (\`opencode_list\` shows them). A job stops after \`timeout_seconds\` (default ${TIMEOUT_MS / 1000}), or \`idle_seconds\` without output (default ${IDLE_MS / 1000}; ${TOOL_IDLE_MS / 1000} while a tool call such as a build is in flight, or a background command the worker started is still running). A worker may move a long build to the background and end its turn: the job stays open while that command runs, and its session goes on by itself when the command ends. Give a job whose builds can be silent for longer than that a larger \`tool_idle_seconds\` and \`timeout_seconds\`.`,
+    `At most ${MAX_CONCURRENT} jobs run at once on this machine and ${LOCAL_CONCURRENT} per local model; more queue (\`list\` shows them). A job stops after \`timeout_seconds\` (default ${TIMEOUT_MS / 1000}), or \`idle_seconds\` without output (default ${IDLE_MS / 1000}; ${TOOL_IDLE_MS / 1000} while a tool call such as a build is in flight, or a background command the worker started is still running). A worker may move a long build to the background and end its turn: the job stays open while that command runs, and its session goes on by itself when the command ends. Give a job whose builds can be silent for longer than that a larger \`tool_idle_seconds\` and \`timeout_seconds\`.`,
   inputSchema: {
     type: "object",
     properties: {
@@ -1254,12 +1254,12 @@ function effortEnum() {
 // ---- a worker does not hand work on ----
 // A worker whose own MCP configuration lists this bridge would start it again and could run workers from inside a
 // job, each of which could do the same. Claude Code workers load no MCP servers at all. For the others, a copy of
-// the bridge that finds itself under a worker refuses `opencode_run` (looking at jobs and stopping them still
+// the bridge that finds itself under a worker refuses `run` (looking at jobs and stopping them still
 // works). It knows in two ways: the mark every worker's process gets in its environment, and, because Codex hands
 // an MCP server only a few system variables, its own line of parent processes, looked up among the running jobs.
-// OPENCODE_ALLOW_NESTED=1 in that copy's registration lifts the refusal.
-const WORKER_ENV = "OPENCODE_BRIDGE_WORKER";
-const ALLOW_NESTED = process.env.OPENCODE_ALLOW_NESTED === "1";
+// WORKERS_ALLOW_NESTED=1 in that copy's registration lifts the refusal.
+const WORKER_ENV = "WORKERS_INSIDE_WORKER";
+const ALLOW_NESTED = process.env.WORKERS_ALLOW_NESTED === "1";
 let above; // undefined until asked; then what started this server (a job id), or ""
 async function workerAbove() {
   if (ALLOW_NESTED) return "";
@@ -1276,16 +1276,16 @@ const NESTED = (by) =>
 
 const cancelledCalls = new Set(); // ids of tool calls the client gave up on
 const resultTool = () => ({
-  name: "opencode_result",
+  name: "result",
   description:
-    `Waits for jobs started with \`opencode_run\` and returns their answers. Pass one \`job\`, or several as \`jobs\`: ONE call waits until any of them ends (up to ${waitLimit()} s), ` +
+    `Waits for jobs started with \`run\` and returns their answers. Pass one \`job\`, or several as \`jobs\`: ONE call waits until any of them ends (up to ${waitLimit()} s), ` +
     "then returns each finished one's reply and session id, and a one-line progress report for each still running. Waiting costs nothing; calling again and again does, so make one call and let it wait. " +
     "With `jobs`, a reply is returned once: call again only while it says jobs are still running; finished ones then show as one line. " +
     "A timed-out, cancelled or failed job returns a short summary (session, files touched, last text, log path), never the raw log.",
   inputSchema: {
     type: "object",
     properties: {
-      job: { type: "string", description: "A job id opencode_run returned (e.g. job_k3x_2)." },
+      job: { type: "string", description: "A job id `run` returned (e.g. job_k3x_2)." },
       jobs: { type: "array", items: { type: "string" }, description: "Several job ids: wait for whichever finishes first." },
       wait_seconds: { type: "number", description: `Leave it out to wait as long as allowed (${waitLimit()} s). 0 looks without waiting.` },
     },
@@ -1293,9 +1293,9 @@ const resultTool = () => ({
 });
 
 const CANCEL_TOOL = {
-  name: "opencode_cancel",
+  name: "cancel",
   description:
-    "Stop a queued or running job from any session (any id `opencode_list` shows): kills its process tree and interrupts its OpenCode session, builds and tests it started included. " +
+    "Stop a queued or running job from any session (any id `list` shows): kills its process tree and interrupts its OpenCode session, builds and tests it started included. " +
     "The reply's `resume:` line says whether the session is idle or still busy. On a job that already timed out or failed it interrupts a session that is still busy. Edits already made stay on disk.",
   inputSchema: {
     type: "object",
@@ -1305,10 +1305,10 @@ const CANCEL_TOOL = {
 };
 
 const LIST_TOOL = {
-  name: "opencode_list",
+  name: "list",
   description:
     "Lists every queued and running job on this machine, from all sessions: id, owner process (alive or gone), model, state, start time, running time, last tool, " +
-    "tool call in flight, queue place, which jobs hold the places of each pool, and sessions an ended job left busy in OpenCode. Any listed id can be passed to `opencode_cancel`.",
+    "tool call in flight, queue place, which jobs hold the places of each pool, and sessions an ended job left busy in OpenCode. Any listed id can be passed to `cancel`.",
   inputSchema: { type: "object", properties: {} },
 };
 
@@ -1345,14 +1345,7 @@ function beatInstance() {
   }
 }
 export function ownerAlive(s, now = Date.now()) {
-  if (!alive(s?.owner)) return false;
-  if (!s.instance || s.owner === process.pid) return true;
-  try {
-    const p = instancePath(s.owner);
-    return readFileSync(p, "utf8") === s.instance && now - statSync(p).mtimeMs <= SLOT_STALE_MS;
-  } catch {
-    return false;
-  }
+  return s?.owner === process.pid || instanceAlive(STATE_DIR, s, SLOT_STALE_MS, now);
 }
 // The process a job of another instance left behind, killed with its tree only while it is still that process:
 // a job file can be days old, and its process id may be another program's by now. The job recorded when its
@@ -1466,15 +1459,6 @@ function readState(id) {
   }
 }
 
-function alive(pid) {
-  if (!pid) return false;
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (e) {
-    return e.code === "EPERM";
-  }
-}
 
 function prune() {
   for (const [k, j] of jobs) if (j.state.status !== "running" && j.state.status !== "queued" && Date.now() - j.state.finished > KEEP_MS) jobs.delete(k);
@@ -1640,11 +1624,11 @@ export function resumeNote({ claude, session, interrupted, busy }) {
   if (busy === true)
     return (
       "resume: the session is STILL BUSY in OpenCode after an interrupt request: a tool it started (a build) may still be running, and a continued job would wait behind it in silence. " +
-      'Before continuing, check opencode_list ("Sessions still busy") or call opencode_cancel on this job again'
+      'Before continuing, check `list` ("Sessions still busy") or call `cancel` on this job again'
     );
   return (
     `resume: OpenCode could not be asked whether the session is still busy${interrupted ? " (it accepted the interrupt)" : ""}. ` +
-    "If a continued job stays silent, the old run is still going: wait a minute, look at opencode_list, or call opencode_cancel on this job again"
+    "If a continued job stays silent, the old run is still going: wait a minute, look at `list`, or call `cancel` on this job again"
   );
 }
 
@@ -1683,8 +1667,8 @@ async function sessionMessages(session, mode) {
 // OpenCode's service went away under a job (it restarted, or another OpenCode version took it over): the `run`
 // client reports a transport error and exits. The session and what it did are intact, so the job can go on in it.
 export const serviceDropped = (errors) => errors.some((e) => /Transport: |ECONNRESET|ECONNREFUSED|socket connection was closed|Background service/i.test(e));
-const RESUMES = envNumber("OPENCODE_RESUMES", 2);
-const RESUME_WAIT_MS = envNumber("OPENCODE_RESUME_WAIT_MS", 5000);
+const RESUMES = envNumber("WORKERS_OPENCODE_RESUMES", 2);
+const RESUME_WAIT_MS = envNumber("WORKERS_OPENCODE_RESUME_WAIT_MS", 5000);
 const RESUME_PROMPT =
   "The connection to OpenCode's service was lost while you were working on this task, and it is back now. " +
   "A command that was running at that moment did not finish: check what it left behind before relying on it. " +
@@ -1885,7 +1869,7 @@ async function runAgent(job, args) {
       checkSession=!earlier;
     }
     if (viaOpencode && !workerSet().magic) {
-      // Waiting for the worker service must not outlive a cancel, and opencode_list says what is waited for.
+      // Waiting for the worker service must not outlive a cancel, and `list` says what is waited for.
       lease = await profile.acquire({
         cancelled: () => job.cancelled || cancelAsked(job.state.id),
         waiting: (text) => { job.state.profileNote = text; saveState(job.state); },
@@ -1971,7 +1955,7 @@ function runClient(job, { prompt, directory, files = [], allow_edits = false, ag
         return resolve(finish(job, "failed", `opencode executable not found: ${OPENCODE_EXE} (set OPENCODE_EXE)`));
       }
       const chosen = pickAgent({ agent, allow_edits });
-      // effort alone applies to the agent's own model, not always to OPENCODE_MODEL
+      // effort alone applies to the agent's own model, not always to WORKERS_OPENCODE_MODEL
       const ref = model || (effort ? resolveModel({ agent, allow_edits }) : "");
       s.serviceMode = lease ? (lease.svc ? "worker" : "standalone") : "owner";
       s.magicContext = !lease;
@@ -2052,7 +2036,7 @@ function runClient(job, { prompt, directory, files = [], allow_edits = false, ag
     if (!claude && session)
       sessionBusy(session, lease?.svc || s.serviceMode).then((busy) => {
         if (busy && !ended) {
-          s.note = "its session was still busy with an earlier run when this job started; opencode_cancel on the earlier job interrupts that run";
+          s.note = "its session was still busy with an earlier run when this job started; `cancel` on the earlier job interrupts that run";
           saveState(s);
         }
       });
@@ -2088,7 +2072,7 @@ function runClient(job, { prompt, directory, files = [], allow_edits = false, ag
       }
       return stopSession(s.session, lease?.svc || s.serviceMode).then((r) => done(resumeNote({ session: s.session, ...r })));
     };
-    job.cancel = (fast = false) => end("cancelled", fast ? "its Claude session closed" : "stopped by opencode_cancel", fast);
+    job.cancel = (fast = false) => end("cancelled", fast ? "its Claude session closed" : "stopped by `cancel`", fast);
     job.abandon = () => lease?.svc && lease.abandon();
 
     const wallTimer = setTimeout(() => {
@@ -2141,7 +2125,7 @@ function runClient(job, { prompt, directory, files = [], allow_edits = false, ag
         dirty = false;
         saveState(s);
       }
-      if (cancelAsked(s.id)) return end("cancelled", "stopped by opencode_cancel from another session");
+      if (cancelAsked(s.id)) return end("cancelled", "stopped by `cancel` from another session");
       const verdict = idleVerdict({ quietMs, idleMs: s.idleMs, toolIdleMs: s.toolIdleMs, flight });
       // the first answer about this silence is due within seconds: decide with it
       if (verdict.expired && !(probe.busy && probe.answered !== s.lastEvent)) end("timeout", idleReason({ limitMs: verdict.limitMs, flight, now }));
@@ -2316,12 +2300,12 @@ function progress(s) {
 // The same in a few words, for the progress message of a waiting call.
 const progressShort = (s) =>
   `${s.id} ${s.status === "queued" ? "queued" : `running ${secs(Date.now() - (s.running || s.started))}`}${s.inFlight ? `, ${s.inFlight.label}` : s.lastTool ? `, last tool ${s.lastTool}` : ""}${s.files?.length ? `, ${s.files.length} file(s) edited` : ""}`;
-const NO_NOTICE = "Call opencode_result again to keep waiting (one call, no status message in between).";
+const NO_NOTICE = "Call `result` again to keep waiting (one call, no status message in between).";
 function progressOne(s) {
   return `${progress(s)}. ${NO_NOTICE}`;
 }
 
-// ---- opencode_list: every queued and running job on this machine, read from the shared state folder ----
+// ---- list: every queued and running job on this machine, read from the shared state folder ----
 
 const clock = (ms) => new Date(ms).toTimeString().slice(0, 8);
 
@@ -2353,7 +2337,7 @@ const poolSize = (pool) => (pool === "all" ? MAX_CONCURRENT : LOCAL_CONCURRENT);
 
 // One line per job. `queued` is every queued job, oldest first: a job's place is its rank among those waiting for the same pool.
 export function listLine(s, queued, now = Date.now()) {
-  const owner = `owner pid ${s.owner} ${ownerAlive(s) ? "alive" : "GONE (opencode_cancel frees its place)"}`;
+  const owner = `owner pid ${s.owner} ${ownerAlive(s) ? "alive" : "GONE (`cancel` frees its place)"}`;
   const head = `${s.id} ${s.status} · ${s.model || "model?"} · ${owner} · started ${clock(s.started)}`;
   if (s.status === "queued") {
     if (!s.waitPool) return `${head} · queued ${secs(now - s.started)}, about to start`;
@@ -2414,7 +2398,7 @@ async function busyLines(states) {
   }
   if (!owners.size) return ["Sessions still busy without a job: none."];
   return [
-    "Sessions still busy without a job (a tool of the ended job may still run; opencode_cancel on that job interrupts it):",
+    "Sessions still busy without a job (a tool of the ended job may still run; `cancel` on that job interrupts it):",
     ...[...owners].map(([ses, s]) => `${ses} · ${s.id} ${s.status}${s.finished ? ` ${secs(Date.now() - s.finished)} ago` : ""}`),
   ];
 }
@@ -2423,13 +2407,15 @@ async function listText() {
   const states = pendingStates();
   const queued = states.filter((s) => s.status === "queued");
   const lines = states.length ? states.map((s) => listLine(s, queued)) : ["No job is queued or running."];
-  const who = ALLOW_ANY ? ["Workers: any OpenCode agent or model (OPENCODE_ALLOW_ANY)"] : ["Workers:", ...workerLines()];
+  const who = ALLOW_ANY ? ["Workers: any OpenCode agent or model (WORKERS_ALLOW_ANY)"] : ["Workers:", ...workerLines()];
   // this session's own jobs that ended while nobody was waiting: without tasks nothing else tells the caller
   const ended = [...jobs.values()].map((j) => j.state).filter((st) => !isPending(st) && !collected.has(st.id));
   const uncollected = ended.length
-    ? ["", "Ended, reply NOT collected yet (yours):", ...ended.map((st) => `${st.id} ${st.status}: call opencode_result { job: "${st.id}" } for its reply`)]
+    ? ["", "Ended, reply NOT collected yet (yours):", ...ended.map((st) => `${st.id} ${st.status}: call result { job: "${st.id}" } for its reply`)]
     : [];
+  const old = profile.unmigrated();
   return [
+    ...(old ? [`NOT MIGRATED: ${old}`, ""] : []),
     ...lines,
     ...uncollected,
     "",
@@ -2440,7 +2426,7 @@ async function listText() {
     "",
     ...who,
     "",
-    `This server: client "${clientName || "unknown"}"${client.version ? ` ${client.version}` : ""}, protocol ${client.protocol || "?"}, MCP tasks ${client.tasks ? "offered" : "not offered"}; one opencode_result call waits up to ${waitLimit()} s.`,
+    `This server: client "${clientName || "unknown"}"${client.version ? ` ${client.version}` : ""}, protocol ${client.protocol || "?"}, MCP tasks ${client.tasks ? "offered" : "not offered"}; one \`result\` call waits up to ${waitLimit()} s.`,
   ].join("\n");
 }
 
@@ -2507,8 +2493,8 @@ async function cancelJob(id) {
 // (run_in_background, background subagents) notify the session when they end; these jobs never do, and a session
 // that treats them that way waits for nothing or polls now and then with sleep, Monitor or wakeups.
 const SERVER_INSTRUCTIONS =
-  "`opencode_run` hands a task to one of the user's workers (listed in its `worker` parameter; nothing else can be run) and returns a job id at once. " +
-  "Wait with `opencode_result`, one call that holds every job id: it waits as long as this client allows and returns when a job ends. " +
+  "`run` hands a task to one of the user's workers (listed in its `worker` parameter; nothing else can be run) and returns a job id at once. " +
+  "Wait with `result`, one call that holds every job id: it waits as long as this client allows and returns when a job ends. " +
   "While it comes back with jobs still running, call it again right away, with no status message in between. Never wait any other way: " +
   "no sleep, Monitor, ScheduleWakeup, cron, background shell loop or subagent, and do not end the turn while a job you need is running.";
 
@@ -2522,34 +2508,34 @@ const send = (msg) => {
   }
 };
 
-// What this client offers, kept for opencode_list and in clients.jsonl: whether a client can take a long job as an
+// What this client offers, kept for `list` and in clients.jsonl: whether a client can take a long job as an
 // MCP task (the io.modelcontextprotocol/tasks extension) is known only from what it sends.
 const TASKS_EXT = "io.modelcontextprotocol/tasks";
 const VERSION = "3.8.1";
 
-// ---- MCP tasks (OPENCODE_TASKS=1) ----
-// With protocol 2026-07-28 and the tasks extension a client takes a long job as a task: opencode_run returns at
+// ---- MCP tasks (WORKERS_TASKS=1) ----
+// With protocol 2026-07-28 and the tasks extension a client takes a long job as a task: `run` returns at
 // once, the client asks tasks/get now and then by itself, and hands the model the job's reply when it has ended.
 // No call is held open and the model spends no request on waiting. Claude Code asks for that protocol first
 // (server/discover) and falls back to initialize when the server does not know it, so this is behind a switch:
 // off, nothing changes. The protocol has no handshake: every request says what the client can do.
-const TASKS_ON = process.env.OPENCODE_TASKS === "1";
+const TASKS_ON = process.env.WORKERS_TASKS === "1";
 const MODERN = "2026-07-28";
 const PV = "io.modelcontextprotocol/protocolVersion";
-const TASK_POLL_MS = Math.max(250, envNumber("OPENCODE_TASK_POLL_MS", 5000));
+const TASK_POLL_MS = Math.max(250, envNumber("WORKERS_TASK_POLL_MS", 5000));
 const offersTasks = (params) => !!params?._meta?.["io.modelcontextprotocol/clientCapabilities"]?.extensions?.[TASKS_EXT];
 const TASK_INSTRUCTIONS =
-  "`opencode_run` hands a task to one of the user's workers (listed in its `worker` parameter; nothing else can be run). " +
+  "`run` hands a task to one of the user's workers (listed in its `worker` parameter; nothing else can be run). " +
   "It runs as a background task: the call returns at once and the job's reply is delivered to you when the job ends. " +
-  "Start every job you need, then carry on with other work or end the turn. Do not wait for a job in any way: no `opencode_result` loop, " +
-  "sleep, Monitor, ScheduleWakeup or subagent. `opencode_result` with `wait_seconds: 0` only looks at what a job is doing.";
+  "Start every job you need, then carry on with other work or end the turn. Do not wait for a job in any way: no `result` loop, " +
+  "sleep, Monitor, ScheduleWakeup or subagent. `result` with `wait_seconds: 0` only looks at what a job is doing.";
 // The run tool's opening, which says how to wait, reworded for a client that takes the job as a task.
 // What a look at a running task job ends with, and how soon a second look gets only that.
 const TASK_WAIT = "Its reply is delivered to you when it ends. Do not look again: carry on with other work, or end the turn if nothing else is left.";
-const LOOK_AGAIN_MS = envNumber("OPENCODE_LOOK_AGAIN_MS", 60000);
+const LOOK_AGAIN_MS = envNumber("WORKERS_LOOK_AGAIN_MS", 60000);
 const looked = new Map();
 const taskDescription = (d) =>
-  d.replace(/^.*? as `jobs`. /s, () => "Hands a task to a worker (another model working on its own) as a background task: the call returns at once, and the job's reply, with its session id, is delivered to you when the job ends. Do not call `opencode_result` to wait for it. ");
+  d.replace(/^.*? as `jobs`. /s, () => "Hands a task to a worker (another model working on its own) as a background task: the call returns at once, and the job's reply, with its session id, is delivered to you when the job ends. Do not call `result` to wait for it. ");
 const iso = (ms) => new Date(ms || Date.now()).toISOString();
 // A job as the extension's task. Whatever way it ended, its reply is the tool result ("failed" is for protocol errors).
 function taskOf(s) {
@@ -2612,7 +2598,7 @@ async function handle(msg) {
         result: {
           supportedVersions: [MODERN],
           capabilities: { tools: {}, extensions: { [TASKS_EXT]: {} } },
-          _meta: { "io.modelcontextprotocol/serverInfo": { name: "opencode-agent", version: VERSION } },
+          _meta: { "io.modelcontextprotocol/serverInfo": { name: "claude-workers", version: VERSION } },
           instructions: offersTasks(params) ? TASK_INSTRUCTIONS : SERVER_INSTRUCTIONS,
         },
       });
@@ -2638,7 +2624,7 @@ async function handle(msg) {
       result: {
         protocolVersion: params?.protocolVersion || "2025-06-18",
         capabilities: { tools: { listChanged: true } },
-        serverInfo: { name: "opencode-agent", version: VERSION },
+        serverInfo: { name: "claude-workers", version: VERSION },
         instructions: SERVER_INSTRUCTIONS,
       },
     });
@@ -2663,7 +2649,9 @@ async function handle(msg) {
   if (method === "tools/call") {
     const reply = (text, isError = false) => out({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], isError } });
     const a = params?.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments) ? params.arguments : {};
-    if (params?.name === "opencode_run") {
+    if (params?.name === "run") {
+      const old = profile.unmigrated();
+      if (old) return reply(old, true);
       const wrong = checkArgs(a);
       if (wrong) return reply(wrong, true);
       const by = await workerAbove();
@@ -2681,9 +2669,9 @@ async function handle(msg) {
       const on = a._w ? ` on worker ${a._w.name} (${model})` : a.model || a.effort ? ` on ${model}` : "";
       if (modern && offersTasks(params))
         return out({ jsonrpc: "2.0", id, result: { resultType: "task", ...taskOf(s), statusMessage: `started ${job}${on}${waiting}; its reply is delivered when it ends` } });
-      return reply(`started ${job}${on}${waiting}, limit ${s.timeoutMs / 1000}s, idle ${s.idleMs / 1000}s. Wait for it with one call: opencode_result { job: "${job}" } (or several ids at once as \`jobs\`); it returns when the job ends. Nothing wakes you when a job ends: do not end your turn before you have its reply.`);
+      return reply(`started ${job}${on}${waiting}, limit ${s.timeoutMs / 1000}s, idle ${s.idleMs / 1000}s. Wait for it with one call: result { job: "${job}" } (or several ids at once as \`jobs\`); it returns when the job ends. Nothing wakes you when a job ends: do not end your turn before you have its reply.`);
     }
-    if (params?.name === "opencode_result") {
+    if (params?.name === "result") {
       const ids = [...new Set([...(Array.isArray(a.jobs) ? a.jobs : []), ...(a.job ? [a.job] : [])].map((j) => fullId(String(j))))];
       if (!ids.length) return reply("pass `job` or `jobs`", true);
       const pending = (s) => s.status === "running" || s.status === "queued";
@@ -2738,7 +2726,7 @@ ${TASK_WAIT}` : progressOne(s));
         const f = found.get(jid);
         if (!f) lines.push(`${jid}: unknown`);
         else if (pending(f.state)) lines.push(progress(f.state));
-        else if (!fresh(jid)) lines.push(`${jid}: ${f.state.status}, reply already returned (opencode_result { job: "${jid}" } returns it again)`);
+        else if (!fresh(jid)) lines.push(`${jid}: ${f.state.status}, reply already returned (result { job: "${jid}" } returns it again)`);
         else {
           delivered.add(jid);
           collected.add(jid);
@@ -2759,7 +2747,7 @@ ${TASK_WAIT}` : progressOne(s));
 
 // Stop this instance's running jobs when the session closes, so no build is left behind.
 let closing=false;
-const SHUTDOWN_MS = Math.max(500, envNumber("OPENCODE_SHUTDOWN_MS", 5000));
+const SHUTDOWN_MS = Math.max(500, envNumber("WORKERS_SHUTDOWN_MS", 5000));
 async function shutdown() {
   if (closing) return;
   closing=true;
@@ -2780,8 +2768,8 @@ async function shutdown() {
   process.exit(0);
 }
 
-// OPENCODE_BRIDGE_NO_MAIN=1 (the tests) loads this file for its functions without serving stdin.
-if (process.env.OPENCODE_BRIDGE_NO_MAIN !== "1") {
+// WORKERS_NO_MAIN=1 (the tests) loads this file for its functions without serving stdin.
+if (process.env.WORKERS_NO_MAIN !== "1") {
   process.stdin.on("end", shutdown);
   // a terminal that closes, Ctrl+C: stop the jobs as when the client closes, instead of leaving their processes behind
   for (const sig of ["SIGTERM", "SIGINT", "SIGHUP"]) process.on(sig, shutdown);
@@ -2791,7 +2779,7 @@ if (process.env.OPENCODE_BRIDGE_NO_MAIN !== "1") {
   for (const what of ["uncaughtException", "unhandledRejection"])
     process.on(what, (e) => {
       try {
-        process.stderr.write(`opencode-agent: ${what}, still serving: ${e?.stack || e}\n`);
+        process.stderr.write(`claude-workers: ${what}, still serving: ${e?.stack || e}\n`);
       } catch {
         // nowhere to say it
       }

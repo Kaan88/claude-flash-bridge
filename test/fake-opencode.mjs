@@ -47,8 +47,8 @@ if (/^codex(\.exe)?$/i.test(basename(process.execPath))) {
   let prompt = "";
   for await (const d of process.stdin) prompt += d;
   const id = argv[1] === "resume" ? argv[2] : randomUUID();
-  const secrets = Object.keys(process.env).filter((k) => /^(CLAUDE|ANTHROPIC_|BRIDGE_PROVIDER_)/i.test(k));
-  appendFileSync(join(process.env.FAKE_DIR, "codex.log"), JSON.stringify({ argv, prompt: prompt.slice(0, 2000), cwd: process.cwd(), claude: secrets, mark: process.env.OPENCODE_BRIDGE_WORKER || "" }) + "\n");
+  const secrets = Object.keys(process.env).filter((k) => /^(CLAUDE|ANTHROPIC_|WORKERS_PROVIDER_)/i.test(k));
+  appendFileSync(join(process.env.FAKE_DIR, "codex.log"), JSON.stringify({ argv, prompt: prompt.slice(0, 2000), cwd: process.cwd(), claude: secrets, mark: process.env.WORKERS_INSIDE_WORKER || "" }) + "\n");
   if (argv.includes("garbage")) {
     process.stdout.write('{"type":"thread.started","thread_id":{"not":"an id"}}\n{not json at all\n\u0000\u0001binary\n');
     out({ type: "item.completed", item: { id: 7, type: "agent_message", text: { nested: "object" } } });
@@ -74,7 +74,7 @@ if (/^codex(\.exe)?$/i.test(basename(process.execPath))) {
   }
   if (prompt.includes("FAKE:nest")) {
     const { spawn } = await import("node:child_process");
-    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|TMPDIR|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|OPENCODE_STATE_DIR|BRIDGE_WORKERS_FILE|BRIDGE_JOB_HOME|OPENCODE_CONFIG_DIR)$/i.test(k)));
+    const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => /^(PATH|PATHEXT|SYSTEMROOT|WINDIR|TEMP|TMP|TMPDIR|HOME|USERPROFILE|APPDATA|LOCALAPPDATA|WORKERS_STATE_DIR|WORKERS_FILE|WORKERS_HOME|OPENCODE_CONFIG_DIR)$/i.test(k)));
     const srv = spawn(process.env.FAKE_REAL_NODE, [process.env.FAKE_SERVER], { env, stdio: ["pipe", "pipe", "ignore"] });
     const answer = await new Promise((done) => {
       let buf = "";
@@ -88,7 +88,7 @@ if (/^codex(\.exe)?$/i.test(basename(process.execPath))) {
       });
       srv.on("close", () => done("the nested server closed"));
       srv.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 1, method: "initialize", params: { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "codex", version: "0" } } }) + "\n");
-      srv.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "opencode_run", arguments: { prompt: "FAKE:quick" } } }) + "\n");
+      srv.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/call", params: { name: "run", arguments: { prompt: "FAKE:quick" } } }) + "\n");
     });
     srv.stdin.end();
     out({ type: "thread.started", thread_id: id });
