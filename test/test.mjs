@@ -162,6 +162,34 @@ await test("a setting that is no number falls back to its default instead of bec
   assert.equal(bridge.envNumber("F", 10, 0, env), 10);
 });
 
+await test("a job's server counts as alive only while it keeps its own file fresh, not by its process id alone", async () => {
+  // a live process that is no bridge: what a reused process id looks like
+  const other = spawn(process.execPath, ["-e", "setTimeout(()=>{},30000)"], { stdio: "ignore", env: { ...process.env, NODE_OPTIONS: "" } });
+  try {
+    await until("the process to be up", () => alive(other.pid));
+    assert.equal(bridge.ownerAlive({ owner: other.pid }), true, "a job of a server from before the tokens is judged by the id, as it was");
+    assert.equal(bridge.ownerAlive({ owner: other.pid, instance: "abc" }), false, "alive, but not the server that ran the job");
+    const dir = join(process.env.OPENCODE_STATE_DIR, "instances");
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, String(other.pid)), "abc");
+    assert.equal(bridge.ownerAlive({ owner: other.pid, instance: "abc" }), true);
+    assert.equal(bridge.ownerAlive({ owner: other.pid, instance: "abc" }, Date.now() + 31000), false, "its file went stale: the server hangs or is gone");
+    assert.equal(bridge.ownerAlive({ owner: other.pid, instance: "another server's" }), false);
+    assert.equal(bridge.ownerAlive({ owner: 0, instance: "abc" }), false);
+  } finally {
+    other.kill();
+  }
+});
+
+await test("a process created after a job started is not that job's process", () => {
+  const ticks = (ms) => String(BigInt(ms) * 10000n + 621355968000000000n);
+  const started = Date.UTC(2026, 11, 2, 10, 0, 0);
+  assert.equal(bridge.bornAfter(ticks(started - 500), started), false, "the job's own process is a little older than the record");
+  assert.equal(bridge.bornAfter("~" + ticks(started + 2000), started), false, "within the margin");
+  assert.equal(bridge.bornAfter(ticks(started + 3600e3), started), true, "an hour younger: another program with the same id");
+  assert.equal(bridge.bornAfter("boot-id:12345", started), false, "a stamp of another system is not compared");
+});
+
 await test("the line of parent processes is read, nearest first", async () => {
   const line = await ancestors();
   assert.equal(line[0], process.ppid);
@@ -458,7 +486,8 @@ await test("a job whose server died is listed as gone, and cancelling it frees i
   await until("the server to be gone", () => !alive(b.child.pid));
   assert.match((await a.call("opencode_list")).text, new RegExp(`${job} running · fake/model · owner pid ${b.child.pid} GONE`));
   const c = await a.call("opencode_cancel", { job });
-  assert.match(c.text, new RegExp(`^${job} stopped \\(its server is gone; process tree \\d+ killed\\)`));
+  // the reply says what was done: the process is killed when it is still there (and still that process)
+  assert.match(c.text, new RegExp(`^${job} stopped \\(its server is gone; (process tree \\d+ killed|its process had ended already)\\)`));
   assert.match((await a.result(await a.run({ prompt: "FAKE:quick" }))).text, /^PONG/);
 });
 a.stop();

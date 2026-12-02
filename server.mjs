@@ -484,7 +484,8 @@ function release(path) {
   if (!path) return;
   held.delete(path);
   try {
-    unlinkSync(path);
+    // only its own: a place judged stale in a pause (the machine slept) may be another server's by now
+    if (slotOwner(path) === process.pid) unlinkSync(path);
   } catch {
     // already gone
   }
@@ -542,7 +543,7 @@ async function limited(job, local, fn) {
 process.on("exit", () => {
   for (const p of held.keys()) {
     try {
-      unlinkSync(p);
+      if (slotOwner(p) === process.pid) unlinkSync(p);
     } catch {
       // ignore
     }
@@ -1313,6 +1314,72 @@ const LIST_TOOL = {
 // Ids carry this instance's pid so two servers never hand out the same one.
 const PREFIX = `job_${process.pid.toString(36)}`;
 let nextJob = 1;
+// A process id comes back (Windows hands one out again within minutes), and with it this prefix: the numbers go on
+// after the jobs an earlier server of the same id left in the folder, so no job takes over another's files.
+try {
+  for (const f of readdirSync(STATE_DIR)) {
+    const m = f.startsWith(`${PREFIX}_`) ? /^(\d+)[-.]/.exec(f.slice(PREFIX.length + 1)) : null;
+    if (m) nextJob = Math.max(nextJob, Number(m[1]) + 1);
+  }
+} catch {
+  // no state folder yet
+}
+
+// ---- which server instance a job belongs to, and whether it is still there ----
+// "Its process id is alive" is not enough to call a job's server alive: the id may belong to another program by
+// now, and the job would show as running for ever. Each instance keeps a file <state>/instances/<pid> holding a
+// token of its own and touches it every few seconds; a job names its instance's token. A job of a server from
+// before this (no token) is judged by the process id alone, as it was.
+const INSTANCE = randomBytes(8).toString("hex");
+const INSTANCE_DIR = join(STATE_DIR, "instances");
+const instancePath = (pid) => join(INSTANCE_DIR, String(pid));
+function beatInstance() {
+  try {
+    mkdirSync(INSTANCE_DIR, { recursive: true });
+    writeFileSync(instancePath(process.pid), INSTANCE);
+  } catch {
+    // the state folder is best effort
+  }
+}
+export function ownerAlive(s, now = Date.now()) {
+  if (!alive(s?.owner)) return false;
+  if (!s.instance || s.owner === process.pid) return true;
+  try {
+    const p = instancePath(s.owner);
+    return readFileSync(p, "utf8") === s.instance && now - statSync(p).mtimeMs <= SLOT_STALE_MS;
+  } catch {
+    return false;
+  }
+}
+// The process a job of another instance left behind, killed with its tree only while it is still that process:
+// a job file can be days old, and its process id may be another program's by now. The job recorded when its
+// process was created; one that did not (an older server) is judged by whether the process is older than the job.
+async function killLeft(s) {
+  if (!s.childPid || !alive(s.childPid)) return false;
+  try {
+    const born = await birth(s.childPid);
+    if (!born) return false;
+    if (s.childBirth ? !sameBirth(born, s.childBirth) : bornAfter(born, s.running || s.started)) return false;
+  } catch {
+    return false; // nobody can say whose process it is: leave it
+  }
+  killPidTree(s.childPid);
+  return true;
+}
+beatInstance();
+setInterval(beatInstance, SLOT_BEAT_MS).unref();
+process.on("exit", () => {
+  try {
+    unlinkSync(instancePath(process.pid));
+  } catch {
+    // never written
+  }
+});
+// Windows gives a creation time as ticks (100 ns since year 1); other systems' stamps are not compared.
+export function bornAfter(stamp, ms) {
+  if (!/^~?\d{17,19}$/.test(String(stamp)) || !ms) return false;
+  return Number((BigInt(String(stamp).replace("~", "")) - 621355968000000000n) / 10000n) > ms + 10000;
+}
 const jobs = new Map(); // this instance's jobs: id -> { state, promise, child, cancel }
 const delivered = new Set(); // jobs whose reply a multi-job result call already returned
 const collected = new Set(); // jobs whose reply reached the caller in any way: the list names the others
@@ -1419,6 +1486,7 @@ function startJob(args) {
   const state = {
     id,
     owner: process.pid,
+    instance: INSTANCE,
     status: "queued",
     started: Date.now(),
     directory: args.directory || process.cwd(),
@@ -1440,6 +1508,7 @@ function startJob(args) {
   state.model = ref;
   job.promise = limited(job, local, () => (job.cancelled ? finish(job, "cancelled", "cancelled before it started") : runAgent(job, args)));
   jobs.set(id, job);
+  clearCancel(id); // a request left for an earlier job of this id is not for this one
   saveState(state);
   prune();
   return id;
@@ -1932,6 +2001,18 @@ function runClient(job, { prompt, directory, files = [], allow_edits = false, ag
     log.on("error", () => {});
     let child;
     const cwd = directory && existsSync(directory) ? directory : process.cwd();
+    // when the job's process was created, so that another instance asked to stop this job kills that process and
+    // never a later one that was given its id
+    const rememberBirth = (c) =>
+      birth(c.pid).then(
+        (born) => {
+          if (born && job.child === c && isPending(s)) {
+            s.childBirth = born;
+            saveState(s);
+          }
+        },
+        () => {},
+      );
     let personal;
     const rememberOwner=()=>{
       if (!claude && !lease && !personal)
@@ -1962,6 +2043,7 @@ function runClient(job, { prompt, directory, files = [], allow_edits = false, ag
     s.lastEvent = Date.now();
     rememberOwner();
     saveState(s);
+    rememberBirth(child);
 
     // continuing a session whose earlier run never stopped would wait behind it without a word: say so
     if (!claude && session)
@@ -2100,7 +2182,9 @@ function runClient(job, { prompt, directory, files = [], allow_edits = false, ag
       }
       job.child = child;
       s.childPid = child.pid;
+      delete s.childBirth;
       saveState(s);
+      rememberBirth(child);
       wire(child, stdinFor(RESUME_PROMPT));
     };
 
@@ -2202,7 +2286,7 @@ function current(id) {
   const state = readState(id);
   if (!state) return null;
   // a job whose server is gone can no longer finish: say so instead of "running" forever
-  if ((state.status === "running" || state.status === "queued") && !alive(state.owner)) {
+  if ((state.status === "running" || state.status === "queued") && !ownerAlive(state)) {
     state.status = "lost";
     state.reply = [
       `status: lost (the server that ran it exited; its process ${alive(state.childPid) ? `${state.childPid} may still be running` : "is gone"})`,
@@ -2266,7 +2350,7 @@ const poolSize = (pool) => (pool === "all" ? MAX_CONCURRENT : LOCAL_CONCURRENT);
 
 // One line per job. `queued` is every queued job, oldest first: a job's place is its rank among those waiting for the same pool.
 export function listLine(s, queued, now = Date.now()) {
-  const owner = `owner pid ${s.owner} ${alive(s.owner) ? "alive" : "GONE (opencode_cancel frees its place)"}`;
+  const owner = `owner pid ${s.owner} ${ownerAlive(s) ? "alive" : "GONE (opencode_cancel frees its place)"}`;
   const head = `${s.id} ${s.status} · ${s.model || "model?"} · ${owner} · started ${clock(s.started)}`;
   if (s.status === "queued") {
     if (!s.waitPool) return `${head} · queued ${secs(now - s.started)}, about to start`;
@@ -2390,10 +2474,10 @@ async function cancelJob(id) {
     }
   } else if (s.status === "lost") {
     // its server is gone: stop what is left of it and free its places
-    if (alive(s.childPid)) killPidTree(s.childPid);
+    const killed = await killLeft(s);
     const freed = freeSlots(id);
     const left = await stopLeftover(s);
-    return [`${id} stopped (its server is gone; process tree ${s.childPid} killed)${freed ? `; ${freed} held place(s) in the queue freed` : ""}${session}.\n${left}`.trim()];
+    return [`${id} stopped (its server is gone; ${killed ? `process tree ${s.childPid} killed` : "its process had ended already"})${freed ? `; ${freed} held place(s) in the queue freed` : ""}${session}.\n${left}`.trim()];
   } else if (isPending(s)) {
     // owned by another live instance: ask it, so the job ends the same way as with its own cancel
     askCancel(id);
@@ -2405,9 +2489,9 @@ async function cancelJob(id) {
     if (!isPending(now)) return [`${id} ${now.status} by its own server (pid ${s.owner}). Edits it made stay on disk${session}.\n${resumeLine(now.reply)}`.trim()];
     // no answer: a server from before cancel requests, or one that is stuck
     if (s.status === "running") {
-      if (alive(s.childPid)) killPidTree(s.childPid);
+      const killed = await killLeft(s);
       const left = await stopLeftover(s);
-      return [`${id}: its server (pid ${s.owner}) did not answer the cancel request, so process tree ${s.childPid} was killed directly${session}.\n${left}`.trim()];
+      return [`${id}: its server (pid ${s.owner}) did not answer the cancel request${killed ? `, so process tree ${s.childPid} was killed directly` : "; its process had ended already"}${session}.\n${left}`.trim()];
     }
     return [`${id} is queued in server pid ${s.owner}, which did not answer the cancel request within 5 s (an older version of the server?). The request stays in place and is honoured when that server next looks.`, true];
   }
@@ -2686,6 +2770,8 @@ async function shutdown() {
   }, SHUTDOWN_MS);
   await Promise.allSettled([...jobs.values()].map(j=>{
     j.cancelled=true;
+    // a job still waiting for its turn ends here, on disk too: other sessions see it cancelled, not queued
+    if (j.state.status==="queued") finish(j,"cancelled","its Claude session closed before it started");
     return j.state.status==="running" && j.cancel?.(true);
   }));
   process.exit(0);
