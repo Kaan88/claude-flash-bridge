@@ -62,6 +62,11 @@ so "ask cc-reviewer to check src/" is enough. There is no `model` or `agent` par
 refused with the list of workers. A continued `session` goes back to the worker that started it. The bridge re-reads
 the file when it changes and tells Claude to refresh its tool list, so no restart is needed.
 
+What a call carries is checked before anything starts (since **3.8.1**): `directory` must be an existing folder (a
+job never falls back to the server's own folder without a word), `files` are made full paths (a relative one is
+taken from the job's folder), `session` must be an id, and no name may begin with a dash, so nothing a caller
+sends is read by a CLI as one of its options. A value of the wrong kind is refused with the reason.
+
 While `workers.json` does not exist, the list is the default OpenCode agent (`OPENCODE_AGENT`, `deepseek-flash`) plus
 the workers of the older `~/.claude/claude-workers.json`, so an install from before the list keeps working. Calls
 written for older versions that name a worker with `agent` still run; `model: "claude-code/opus"` and other models no

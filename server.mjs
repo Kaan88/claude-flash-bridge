@@ -998,6 +998,53 @@ function workerEfforts() {
   const levels = EFFORT_LADDER.filter((l) => used.has(l));
   return levels.length ? levels : FALLBACK_EFFORTS;
 }
+// ---- what a call may carry ----
+// Every argument ends up on a command line, in a path or in a file name, so each is checked before anything
+// starts. A value that is not the kind of thing its name says is refused with the reason: a string that begins
+// with a dash would be read by a CLI as one of its own options (`--auto` as a session would approve every
+// permission prompt of a read-only job), a session id is an id, a working folder exists (a job never falls back to
+// this server's own folder without a word), and `files` are full paths.
+const SESSION_ID = /^[A-Za-z0-9][\w-]{0,127}$/;
+const CONTROL = /[\u0000-\u001f]/;
+export function checkArgs(a) {
+  if (typeof a.prompt !== "string" || !a.prompt.trim()) return "prompt is required (a string)";
+  for (const k of ["worker", "agent", "model", "effort", "session", "directory", "label"]) {
+    if (a[k] === undefined) continue;
+    // left out, as some clients send it
+    if (a[k] === null || a[k] === "") {
+      delete a[k];
+      continue;
+    }
+    if (typeof a[k] !== "string") return `\`${k}\` must be a string`;
+    if (k !== "label" && CONTROL.test(a[k])) return `\`${k}\` holds a control character`;
+    if (k !== "label" && k !== "directory" && /^\s*-/.test(a[k])) return `\`${k}\` may not begin with a dash`;
+  }
+  if (a.session && !SESSION_ID.test(a.session)) return `"${a.session.slice(0, 60)}" is not a session id; pass the id from a reply's \`session:\` line`;
+  if (a.effort && !/^[A-Za-z]{1,16}$/.test(a.effort)) return `"${a.effort.slice(0, 20)}" is not an effort level`;
+  for (const k of ["allow_edits"]) {
+    if (a[k] === undefined || a[k] === null) continue;
+    if (a[k] === "true" || a[k] === "false") a[k] = a[k] === "true"; // a client that sends every value as text
+    if (typeof a[k] !== "boolean") return `\`${k}\` must be true or false`;
+  }
+  if (a.directory) {
+    let dir = false;
+    try {
+      dir = statSync(a.directory).isDirectory();
+    } catch {
+      // no such path
+    }
+    if (!dir) return `directory "${a.directory}" does not exist (or is no folder); pass an existing absolute path, or leave it out for ${process.cwd()}`;
+    a.directory = resolve(a.directory);
+  }
+  if (a.files === undefined || a.files === null) delete a.files;
+  else {
+    if (!Array.isArray(a.files) || a.files.some((f) => typeof f !== "string" || !f.trim() || CONTROL.test(f))) return "`files` must be a list of file paths";
+    // a full path can't be taken for an option, whatever its name
+    a.files = a.files.map((f) => (isAbsolute(f) ? f : resolve(a.directory || process.cwd(), f)));
+  }
+  return "";
+}
+
 // The worker that ran a session, from the jobs this machine remembers (newest first).
 function previousSession(session, exclude) {
   let best = null;
@@ -2496,7 +2543,8 @@ async function handle(msg) {
     const reply = (text, isError = false) => out({ jsonrpc: "2.0", id, result: { content: [{ type: "text", text }], isError } });
     const a = params?.arguments && typeof params.arguments === "object" && !Array.isArray(params.arguments) ? params.arguments : {};
     if (params?.name === "opencode_run") {
-      if (!a.prompt) return reply("prompt is required", true);
+      const wrong = checkArgs(a);
+      if (wrong) return reply(wrong, true);
       if (!ALLOW_ANY) {
         const refused = useWorker(a);
         if (refused) return reply(refused, true);

@@ -724,6 +724,40 @@ await test("a CLI that exits before it has read its prompt, or prints what is no
   assert.deepEqual((await cx.rpc("ping", {})).result, {});
   assert.match((await cx.result(await cx.run({ prompt: "after all that", worker: "cx" }))).text, /^CODEX PONG/);
 });
+await test("an argument that is not what its name says is refused before anything starts", async () => {
+  const refused = async (args, re) => {
+    const x = await cx.call("opencode_run", { prompt: "x", worker: "cx", ...args });
+    assert.equal(x.isError, true, JSON.stringify(args));
+    assert.match(x.text, re);
+  };
+  await refused({ prompt: 5 }, /^prompt is required/);
+  await refused({ session: "--auto" }, /^`session` may not begin with a dash$/);
+  await refused({ session: "ses 1; rm" }, /is not a session id/);
+  await refused({ worker: "-cx" }, /^`worker` may not begin with a dash$/);
+  await refused({ effort: "--dangerously" }, /^`effort` may not begin with a dash$/);
+  await refused({ files: "a.png" }, /^`files` must be a list of file paths$/);
+  await refused({ files: [7] }, /^`files` must be a list of file paths$/);
+  await refused({ allow_edits: "yes" }, /^`allow_edits` must be true or false$/);
+  await refused({ directory: join(root, "no-such-folder") }, /no-such-folder" does not exist/);
+  await refused({ directory: codexFile }, /does not exist \(or is no folder\)/);
+  await refused({ directory: 3 }, /^`directory` must be a string$/);
+  // a name that looks like an option reaches Codex as a full path, in the job's folder
+  const work = join(root, "codex-work");
+  mkdirSync(work, { recursive: true });
+  await cx.result(await cx.run({ prompt: "look at it", worker: "cx", directory: work, files: ["--dangerously-bypass-approvals-and-sandbox.png"], allow_edits: "false", session: "" }));
+  const call = codexCalls().at(-1);
+  assert.equal(call.argv.at(-1), join(work, "--dangerously-bypass-approvals-and-sandbox.png"));
+  assert.equal(call.argv.at(-2), "-i");
+  assert.match(call.argv.join(" "), /sandbox_mode="read-only"/, "the text false is not true");
+  assert.equal(call.argv[1], "-", "an empty session is none");
+  // the rules themselves
+  assert.equal(bridge.checkArgs({ prompt: "x" }), "");
+  assert.equal(bridge.checkArgs({ prompt: " " }), "prompt is required (a string)");
+  assert.equal(bridge.checkArgs({ prompt: "x", session: "ses_abc123" }), "");
+  assert.equal(bridge.checkArgs({ prompt: "x", session: "01a2376e-be0e-7fb0-92e7-bcaae2a5cd7c" }), "");
+  assert.match(bridge.checkArgs({ prompt: "x", model: "-m" }), /may not begin with a dash/);
+  assert.match(bridge.checkArgs({ prompt: "x", agent: "a\nb" }), /control character/);
+});
 await test("a state folder deleted under a running server is made again: the next job runs and is not queued for ever", async () => {
   rmSync(join(root, "state-codex"), { recursive: true, force: true });
   const r = await cx.result(await cx.run({ prompt: "after the folder went", worker: "cx" }));
