@@ -25,8 +25,9 @@ const OPENCODE_EXE = profile.findOpencode();
 
 // Claude Code's own CLI as a second kind of worker: model "claude-code/<alias>" runs `claude -p`.
 function findClaude() {
-  if (process.env.CLAUDE_EXE) return process.env.CLAUDE_EXE;
+  // the switch comes first: "off" holds whatever else is set
   if (process.env.OPENCODE_CLAUDE === "0") return "";
+  if (process.env.CLAUDE_EXE) return process.env.CLAUDE_EXE;
   const names = process.platform === "win32" ? ["claude.exe"] : ["claude"];
   const dirs = [...(process.env.PATH || "").split(delimiter), join(homedir(), ".local", "bin"), join(homedir(), ".claude", "local")];
   for (const dir of dirs) for (const n of names) if (dir && existsSync(join(dir, n))) return join(dir, n);
@@ -44,8 +45,8 @@ const CLAUDE_SESSION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f
 
 // OpenAI's Codex CLI as a third kind of worker: `codex exec --json`, on the user's ChatGPT plan or API key.
 function findCodex() {
-  if (process.env.CODEX_EXE) return process.env.CODEX_EXE;
   if (process.env.OPENCODE_CODEX === "0") return "";
+  if (process.env.CODEX_EXE) return process.env.CODEX_EXE;
   // a .cmd shim (npm on Windows) can't be spawned directly: CODEX_EXE names the real executable then
   const name = process.platform === "win32" ? "codex.exe" : "codex";
   const dirs = [...(process.env.PATH || "").split(delimiter), join(homedir(), ".local", "bin")];
@@ -176,12 +177,14 @@ export function codexImages(session, since = 0, home = codexHome()) {
     return [];
   }
 }
-// Codex needs none of the host session's CLAUDE_* variables or the worker service's password.
+// Codex needs none of the host session's CLAUDE_* variables, the worker service's password, or the keys of other
+// providers that the session happens to hold (Anthropic's, the ones the bridge keeps for OpenCode's providers):
+// its own sign-in is in its own folder, and OPENAI_API_KEY, which it may use, stays.
 function codexEnv(cwd) {
   const env = { ...process.env, PWD: cwd };
   delete env.OPENCODE_PASSWORD;
   delete env.OPENCODE_SERVER_PASSWORD;
-  for (const k of Object.keys(env)) if (/^CLAUDE/i.test(k)) delete env[k];
+  for (const k of Object.keys(env)) if (/^(CLAUDE|ANTHROPIC_|BRIDGE_PROVIDER_)/i.test(k)) delete env[k];
   return env;
 }
 // What a read-only job is told. A Codex worker's image tool saves under Codex's own folder, which is not the task's.

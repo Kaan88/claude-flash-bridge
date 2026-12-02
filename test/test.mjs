@@ -693,7 +693,7 @@ writeFileSync(
   }),
 );
 const codexHomeDir = join(root, "codex-home");
-const cx = new Server("state-codex", { OPENCODE_ALLOW_ANY: "", BRIDGE_WORKERS_FILE: codexFile, CODEX_EXE: codexExe, CODEX_HOME: codexHomeDir, CLAUDE_CODE_SESSION_ID: "host" });
+const cx = new Server("state-codex", { OPENCODE_ALLOW_ANY: "", BRIDGE_WORKERS_FILE: codexFile, OPENCODE_CODEX: "", CODEX_EXE: codexExe, CODEX_HOME: codexHomeDir, CLAUDE_CODE_SESSION_ID: "host", ANTHROPIC_API_KEY: "sk-ant-not-for-codex", BRIDGE_PROVIDER_abc: "a provider key" });
 const codexCalls = () => readFileSync(join(fakeDir, "codex.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
 await test("a Codex worker is listed, runs `codex exec` with its model and effort, and reports the images it generated", async () => {
   await cx.start("claude-code");
@@ -701,7 +701,8 @@ await test("a Codex worker is listed, runs `codex exec` with its model and effor
   assert.match(props.worker.description, /^cx \(Codex CLI on gpt-test, not the Claude plan, can generate images, effort high\): Codex worker\.$/m);
   assert.match(props.worker.description, /^cxro \(Codex CLI, not the Claude plan, can generate images, read-only\)$/m);
   assert.ok(props.effort.enum.includes("ultra"));
-  const first = await cx.call("opencode_run", { prompt: "FAKE:image draw it", worker: "cx", allow_edits: true, files: ["C:/x/ref.png", "C:/x/spec.md"] });
+  const [ref, spec] = [join(root, "ref.png"), join(root, "spec.md")];
+  const first = await cx.call("opencode_run", { prompt: "FAKE:image draw it", worker: "cx", allow_edits: true, files: [ref, spec] });
   assert.match(first.text, /on worker cx \(codex\/gpt-test#high\)/);
   const r = await cx.result(started(first.text));
   assert.match(r.text, /^CODEX PONG\n/, "the last message is the reply");
@@ -711,9 +712,10 @@ await test("a Codex worker is listed, runs `codex exec` with its model and effor
   const call = codexCalls().at(-1);
   assert.deepEqual(call.argv.slice(0, 4), ["exec", "-", "--json", "--skip-git-repo-check"]);
   const flags = call.argv.join(" ");
-  assert.match(flags, /-c sandbox_mode="workspace-write" -c approval_policy="on-request" -c approvals_reviewer="auto_review" -m gpt-test -c model_reasoning_effort="high" -i C:\/x\/ref\.png$/);
-  assert.match(call.prompt, /^Be brief\.\n\nFAKE:image draw it\n\nFiles to read first:\nC:\/x\/spec\.md$/);
-  assert.deepEqual(call.claude, [], "the host session's CLAUDE_* variables are not passed on");
+  assert.ok(flags.endsWith(` -c sandbox_mode="workspace-write" -c approval_policy="on-request" -c approvals_reviewer="auto_review" -m gpt-test -c model_reasoning_effort="high" -i ${ref}`), flags);
+  assert.equal(call.prompt, `Be brief.\n\nFAKE:image draw it\n\nFiles to read first:\n${spec}`);
+  assert.deepEqual(call.claude, [], "the host session's CLAUDE_* variables and the keys of other providers are not passed on");
+  assert.match(call.mark, /^job_[a-z0-9]+_\d+$/, "the worker's process carries the mark of its job");
 });
 await test("a read-only Codex job gets the read-only sandbox, and its session goes back to Codex with `exec resume`", async () => {
   const r = await cx.result(await cx.run({ prompt: "look", worker: "cxro" }));
@@ -813,6 +815,14 @@ await test("a copy of the bridge that a Codex worker starts refuses to run worke
   await allowed.start();
   assert.match((await allowed.result(await allowed.run({ prompt: "FAKE:quick" }))).text, /^PONG/);
   allowed.stop();
+});
+await test("OPENCODE_CODEX=0 switches Codex workers off even where CODEX_EXE is set", async () => {
+  const off = new Server("state-codex-off", { OPENCODE_ALLOW_ANY: "", BRIDGE_WORKERS_FILE: codexFile, OPENCODE_CODEX: "0", CODEX_EXE: codexExe });
+  await off.start();
+  const x = await off.call("opencode_run", { prompt: "x", worker: "cx" });
+  assert.equal(x.isError, true);
+  assert.match(x.text, /^worker "cx": the Codex CLI \(codex\) was not found/);
+  off.stop();
 });
 await test("a state folder deleted under a running server is made again: the next job runs and is not queued for ever", async () => {
   rmSync(join(root, "state-codex"), { recursive: true, force: true });

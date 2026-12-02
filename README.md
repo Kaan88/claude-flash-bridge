@@ -265,7 +265,8 @@ A worker with `runs: "claude"` runs Claude Code's own CLI (`claude -p`) through 
   command that may take over 10 minutes with `run_in_background` and a long enough timeout: Claude Code moves a
   foreground call to the background after 10 minutes and stops it there later, which lost cold builds.
 - The calling session's `CLAUDE_*` environment variables are not passed on, so the worker is a separate session.
-- Set `OPENCODE_CLAUDE=0` to switch these workers off, or `CLAUDE_EXE` when `claude` isn't found.
+- Set `OPENCODE_CLAUDE=0` to switch these workers off (it holds even where `CLAUDE_EXE` is set), or `CLAUDE_EXE`
+  when `claude` isn't found.
 
 ## Codex workers
 
@@ -376,7 +377,7 @@ Each session runs its own copy of the server. After changing `server.mjs`: in a 
 | `OPENCODE_MAX_CONCURRENT` | 10 | jobs running at once on this machine, all sessions together |
 | `OPENCODE_LOCAL_CONCURRENT` | 6 | jobs running at once on one local model |
 | `CLAUDE_EXE` | found on PATH or in `~/.local/bin` | Claude Code CLI for workers that run Claude Code |
-| `OPENCODE_CLAUDE` | on | `0` switches off the workers that run Claude Code |
+| `OPENCODE_CLAUDE` | on | `0` switches off the workers that run Claude Code, also where `CLAUDE_EXE` is set |
 | `CODEX_EXE` | found on PATH or in Codex's install folder | Codex CLI for workers that run Codex |
 | `OPENCODE_CODEX` | on | `0` switches off the workers that run Codex, also where `CODEX_EXE` is set |
 | `OPENCODE_ALLOW_NESTED` | off | `1`: a copy of the bridge started under a worker may run workers (see "A worker does not hand work on") |
