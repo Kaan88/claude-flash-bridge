@@ -1,8 +1,9 @@
 # OpenCode bridge for Claude Code
 
 A small MCP server (Node, no dependencies) that lets Claude hand work to **workers**: other models working on
-their own. A worker runs either an agent in [OpenCode](https://opencode.ai) (DeepSeek Flash by default, on DeepSeek's
-API, which doesn't count against your Claude usage limits) or Claude Code itself in the background (which does).
+their own. A worker runs an agent in [OpenCode](https://opencode.ai) (DeepSeek Flash by default, on DeepSeek's
+API, which doesn't count against your Claude usage limits), Claude Code itself in the background (which does), or
+OpenAI's Codex CLI (on your ChatGPT plan; it can also generate images).
 Claude plans and reviews; the workers do the hands-on work.
 
 ## What does what
@@ -10,7 +11,7 @@ Claude plans and reviews; the workers do the hands-on work.
 | Piece | What it is |
 |---|---|
 | **OpenCode** | A separate coding agent with its own models, agents and plugins. Its configuration is its own. |
-| **Workers** | The list of what Claude may run, in `~/.config/opencode-bridge/workers.json`. Each worker runs one OpenCode agent, or Claude Code itself. |
+| **Workers** | The list of what Claude may run, in `~/.config/opencode-bridge/workers.json`. Each worker runs one OpenCode agent, Claude Code itself, or the Codex CLI. |
 | **The bridge** | This server. Claude asks it for a worker by name. Anything that is not on the list is refused: no other OpenCode agent or model can be reached. |
 
 [OpenCode Config Studio](https://github.com/Kaan88/opencode-config-studio) edits all of it: OpenCode's models and
@@ -44,6 +45,7 @@ agents, the worker list, and it installs and updates this bridge.
   to run that agent on, and a usual `effort`.
 - `runs: "claude"` runs Claude Code's own CLI: `model` is fable, opus, sonnet or haiku, `effort` the usual level,
   `instructions` are appended to its system prompt.
+- `runs: "codex"` runs OpenAI's Codex CLI: see "Codex workers".
 - `readOnly` workers are refused for edit jobs, `disabled: true` hides one, `description` is what Claude reads when
   it chooses. `default` runs when a call names no worker; without it, the first OpenCode worker does.
 
@@ -248,6 +250,33 @@ A worker with `runs: "claude"` runs Claude Code's own CLI (`claude -p`) through 
 - The calling session's `CLAUDE_*` environment variables are not passed on, so the worker is a separate session.
 - Set `OPENCODE_CLAUDE=0` to switch these workers off, or `CLAUDE_EXE` when `claude` isn't found.
 
+## Codex workers
+
+Since **3.7.0** a worker with `runs: "codex"` runs OpenAI's [Codex CLI](https://developers.openai.com/codex/cli)
+(`codex exec --json`) through the same jobs: `opencode_result`, `opencode_cancel`, the shared limits, and `session`
+to continue (`codex exec resume`).
+
+```json
+"codex": { "runs": "codex", "model": "gpt-6.2-sol", "effort": "high", "description": "Second opinion; makes images." }
+```
+
+- It runs on whatever Codex is signed in to (your ChatGPT plan or an API key; sign in once with `codex login`), with
+  Codex's own config, skills and MCP servers. It does not use the Claude plan. `model` is a Codex model id; leave it
+  out for the one Codex's config names. `effort` is low, medium, high, xhigh, max or ultra (Codex refuses a level
+  the model does not have). `instructions` are put before the prompt of a new session.
+- Read-only jobs run in Codex's read-only sandbox. Edit jobs may write in the working folder
+  (`workspace-write`); what needs more, such as the network, goes to Codex's automatic reviewer, since nobody is
+  there to ask.
+- **Images:** Codex can generate images with its built-in image tool, on read-only jobs too. It saves them under
+  `~/.codex/generated_images/<session>/`, and the job's reply lists the files generated during that job under
+  `images generated`. Ask for a copy in the project on an edit job. Image files passed in `files` are attached to
+  the prompt (`-i`), so the worker sees them; other files are named for it to read.
+- A Codex session id looks like a Claude Code one. A continued session goes back to the worker that started it
+  while the bridge still has that job's record (three days by default); after that, name the worker.
+- Do not register this bridge as an MCP server in Codex: a Codex worker would start it again.
+- Set `OPENCODE_CODEX=0` to switch these workers off, or `CODEX_EXE` when `codex` isn't found (on Windows an npm
+  install is a `.cmd` shim, which can't be started directly: name the real `codex.exe`).
+
 ## Install or update in one step
 
 Windows (PowerShell):
@@ -315,6 +344,9 @@ Each session runs its own copy of the server. After changing `server.mjs`: in a 
 | `OPENCODE_LOCAL_CONCURRENT` | 6 | jobs running at once on one local model |
 | `CLAUDE_EXE` | found on PATH or in `~/.local/bin` | Claude Code CLI for workers that run Claude Code |
 | `OPENCODE_CLAUDE` | on | `0` switches off the workers that run Claude Code |
+| `CODEX_EXE` | found on PATH or in Codex's install folder | Codex CLI for workers that run Codex |
+| `OPENCODE_CODEX` | on | `0` switches off the workers that run Codex |
+| `CODEX_HOME` | `~/.codex` | Codex's own folder; the bridge reads only the images a job generated from it |
 | `OPENCODE_MAX_REPLY_CHARS` | 20000 | cap on any reply |
 | `OPENCODE_INCLUDE_FREE` | off | `1` lists OpenCode's own free models too |
 | `OPENCODE_KEEP_OLD_MODELS` | off | `1` lists older versions of each model line too |

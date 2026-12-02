@@ -30,6 +30,40 @@ if (/^opencode(\.exe)?$/i.test(basename(process.execPath))) {
   process.exit(0);
 }
 
+// The same trick for the Codex CLI: a copy of Node named codex(.exe) answers `codex exec [resume <id>] - --json …`.
+//   FAKE:image   also "generates" an image: a file under CODEX_HOME/generated_images/<session>/
+//   FAKE:fail    the turn fails and the process exits 1
+if (/^codex(\.exe)?$/i.test(basename(process.execPath))) {
+  const out = (o) => process.stdout.write(JSON.stringify(o) + "\n");
+  const argv = [basename(process.argv[1] || ""), ...process.argv.slice(2)];
+  let prompt = "";
+  for await (const d of process.stdin) prompt += d;
+  const id = argv[1] === "resume" ? argv[2] : randomUUID();
+  appendFileSync(join(process.env.FAKE_DIR, "codex.log"), JSON.stringify({ argv, prompt, cwd: process.cwd(), claude: Object.keys(process.env).filter((k) => /^CLAUDE/i.test(k)) }) + "\n");
+  out({ type: "thread.started", thread_id: id });
+  out({ type: "item.completed", item: { id: "item_0", type: "error", message: "Codex is ignoring 1 unrecognized configuration setting." } });
+  out({ type: "turn.started" });
+  out({ type: "item.completed", item: { id: "item_1", type: "agent_message", text: "Looking." } });
+  const command = '"C:\\\\tools\\\\pwsh.exe" -Command \'git status\'';
+  out({ type: "item.started", item: { id: "item_2", type: "command_execution", command, status: "in_progress" } });
+  out({ type: "item.completed", item: { id: "item_2", type: "command_execution", command, exit_code: 0, status: "completed" } });
+  out({ type: "item.completed", item: { id: "item_3", type: "file_change", changes: [{ path: "src/a.js", kind: "update" }], status: "completed" } });
+  if (prompt.includes("FAKE:image")) {
+    const dir = join(process.env.CODEX_HOME, "generated_images", id);
+    mkdirSync(dir, { recursive: true });
+    writeFileSync(join(dir, "exec-1.png"), "png");
+  }
+  if (prompt.includes("FAKE:fail")) {
+    out({ type: "turn.failed", error: { message: "model said no" } });
+    await new Promise((r) => process.stdout.write("", r));
+    process.exit(1);
+  }
+  out({ type: "item.completed", item: { id: "item_4", type: "agent_message", text: "CODEX PONG" } });
+  out({ type: "turn.completed", usage: { input_tokens: 100, output_tokens: 5, reasoning_output_tokens: 2 } });
+  await new Promise((r) => process.stdout.write("", r));
+  process.exit(0);
+}
+
 async function main() {
   const dir = process.env.FAKE_DIR;
   const [cmd, ...rest] = [basename(process.argv[1] || ""), ...process.argv.slice(2)];

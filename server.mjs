@@ -38,13 +38,33 @@ const CLAUDE_EFFORTS = ["low", "medium", "high", "xhigh", "max"];
 const CLAUDE_MODELS = CLAUDE_EXE
   ? ["fable", "opus", "sonnet", "haiku"].map((id) => ({ ref: `${CLAUDE_PROVIDER}/${id}`, provider: CLAUDE_PROVIDER, id, efforts: CLAUDE_EFFORTS, free: false, local: false }))
   : [];
-// Claude sessions are UUIDs, OpenCode's start with "ses_": a session alone says which worker continues it.
+// Claude and Codex sessions are UUIDs, OpenCode's start with "ses_": a session alone says whether OpenCode or one
+// of the two CLIs continues it (which of the two, the job that started it remembers).
 const CLAUDE_SESSION = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+// OpenAI's Codex CLI as a third kind of worker: `codex exec --json`, on the user's ChatGPT plan or API key.
+function findCodex() {
+  if (process.env.CODEX_EXE) return process.env.CODEX_EXE;
+  if (process.env.OPENCODE_CODEX === "0") return "";
+  // a .cmd shim (npm on Windows) can't be spawned directly: CODEX_EXE names the real executable then
+  const name = process.platform === "win32" ? "codex.exe" : "codex";
+  const dirs = [...(process.env.PATH || "").split(delimiter), join(homedir(), ".local", "bin")];
+  if (process.env.LOCALAPPDATA) dirs.push(join(process.env.LOCALAPPDATA, "Programs", "OpenAI", "Codex", "bin"));
+  for (const dir of dirs) if (dir && existsSync(join(dir, name))) return join(dir, name);
+  return "";
+}
+const CODEX_EXE = findCodex();
+const CODEX_PROVIDER = "codex";
+const CODEX_EFFORTS = ["low", "medium", "high", "xhigh", "max", "ultra"];
+const CODEX_MODEL = /^[A-Za-z0-9][\w.:-]*$/;
+// Where Codex keeps what it is signed in to, its sessions and the images it generates.
+const codexHome = () => process.env.CODEX_HOME || join(homedir(), ".codex");
+const IMAGE_FILE = /\.(png|jpe?g|gif|webp)$/i;
 const DEFAULT_AGENT = process.env.OPENCODE_AGENT || "deepseek-flash";
 
 // ---- workers: the one list of what a caller may run ----
 // A caller (Claude) sees and can run only the workers the user set up, each picked by name with `worker`. A worker
-// runs either an OpenCode agent or Claude Code itself. The list is ~/.config/opencode-bridge/workers.json
+// runs an OpenCode agent, Claude Code itself, or the Codex CLI ({ "runs": "codex", "model": "gpt-6.2-sol" }). The list is ~/.config/opencode-bridge/workers.json
 // (BRIDGE_WORKERS_FILE), edited on OpenCode Config Studio's Workers page:
 // { "default": "deepseek-flash", "workers": {
 //     "deepseek-flash": { "runs": "opencode", "agent": "deepseek-flash", "effort": "high", "description": "…" },
@@ -72,6 +92,9 @@ export function readWorker(name, w, legacy = false) {
   const base = { name, runs, readOnly: !!w.readOnly, description: String(w.description || "").slice(0, 200) };
   if (runs === "claude")
     return { ...base, model: CLAUDE_ALIASES.includes(w.model) ? w.model : "sonnet", effort: CLAUDE_EFFORTS.includes(w.effort) ? w.effort : "", instructions: String(w.instructions || "") };
+  // no `model`: the one Codex's own config names
+  if (runs === "codex")
+    return { ...base, model: typeof w.model === "string" && CODEX_MODEL.test(w.model) ? w.model : "", effort: CODEX_EFFORTS.includes(w.effort) ? w.effort : "", instructions: String(w.instructions || "") };
   if (runs !== "opencode" || typeof w.agent !== "string" || !w.agent) return null;
   return { ...base, agent: w.agent, model: typeof w.model === "string" ? w.model.replace(/#.*$/, "") : "", effort: typeof w.effort === "string" ? w.effort : "" };
 }
@@ -116,8 +139,56 @@ function workerSet() {
 // The Claude Code workers alone, by name (what `agent` could name before there was one list).
 const workers = () => (CLAUDE_EXE ? Object.fromEntries(Object.entries(workerSet().list).filter(([, w]) => w.runs === "claude")) : {});
 // `_w` is the worker a call was resolved to; without it (OPENCODE_ALLOW_ANY) the arguments say what runs.
-const isClaudeJob = (a) =>
-  a._w ? a._w.runs === "claude" : String(a.model || "").startsWith(`${CLAUDE_PROVIDER}/`) || CLAUDE_SESSION.test(String(a.session || "")) || !!(a.agent && workers()[a.agent]);
+const codexWorkers = () => (CODEX_EXE ? Object.fromEntries(Object.entries(workerSet().list).filter(([, w]) => w.runs === "codex")) : {});
+// What runs a call: "opencode", "claude" or "codex". A UUID session with nothing else to go by is Codex's when the
+// job that ran it was a Codex one, else Claude Code's.
+function kindOf(a) {
+  if (a._w) return a._w.runs;
+  const model = String(a.model || "");
+  if (model.startsWith(`${CODEX_PROVIDER}/`) || (a.agent && codexWorkers()[a.agent])) return "codex";
+  if (model.startsWith(`${CLAUDE_PROVIDER}/`) || (a.agent && workers()[a.agent])) return "claude";
+  if (!CLAUDE_SESSION.test(String(a.session || ""))) return "opencode";
+  return String(previousSession(a.session)?.model || "").startsWith(`${CODEX_PROVIDER}/`) ? "codex" : "claude";
+}
+const isClaudeJob = (a) => kindOf(a) === "claude";
+// The model a Codex worker or call names, without the "codex/" prefix; "" is the one Codex's config names.
+const codexModel = (ref) => {
+  const id = String(ref || "").replace(/#.*$/, "").slice(CODEX_PROVIDER.length + 1);
+  return id === "default" ? "" : id;
+};
+const codexRef = (w) => `${CODEX_PROVIDER}/${w.model || "default"}`;
+// Codex runs each shell command through a wrapper (`"…\pwsh.exe" -Command '…'`, `bash -lc "…"`): the command inside.
+export function codexCommand(command) {
+  const m = /^(?:"[^"]*[\\/]|[^"\s]*[\\/]|"?)(?:pwsh|powershell|bash|zsh|sh|cmd)(?:\.exe)?"?\s+(?:[-/]\w+\s+)+(['"]?)([\s\S]*)\1$/i.exec(String(command || "").trim());
+  return m ? m[2] : String(command || "");
+}
+// The images a Codex session generated since `since`: Codex saves them under its home, by session.
+export function codexImages(session, since = 0, home = codexHome()) {
+  if (!CLAUDE_SESSION.test(String(session || ""))) return [];
+  const dir = join(home, "generated_images", session);
+  try {
+    return readdirSync(dir)
+      .filter((f) => IMAGE_FILE.test(f))
+      .map((f) => join(dir, f))
+      .filter((p) => statSync(p).mtimeMs >= since)
+      .sort();
+  } catch {
+    return [];
+  }
+}
+// Codex needs none of the host session's CLAUDE_* variables or the worker service's password.
+function codexEnv(cwd) {
+  const env = { ...process.env, PWD: cwd };
+  delete env.OPENCODE_PASSWORD;
+  delete env.OPENCODE_SERVER_PASSWORD;
+  for (const k of Object.keys(env)) if (/^CLAUDE/i.test(k)) delete env[k];
+  return env;
+}
+// What a read-only job is told. A Codex worker's image tool saves under Codex's own folder, which is not the task's.
+const READ_ONLY_NOTE = "READ-ONLY TASK: do not create, modify or delete any files and do not run state-changing commands.";
+const CODEX_READ_ONLY_NOTE =
+  "READ-ONLY TASK: do not create, modify or delete any files in the working directory and do not run state-changing commands. " +
+  "Generating an image with your built-in image tool is still allowed when the task asks for one: leave it where the tool saved it and give its full path.";
 // Told to a Claude Code worker on an edit job. Its Bash tool stops a foreground call after 10 minutes and moves it to
 // the background, where it is stopped again later (a cold build was lost that way twice in one job, 2026-11-27); a
 // command started in the background with its own timeout runs on, and this job stays open while it runs.
@@ -424,7 +495,7 @@ process.on("exit", () => {
 
 // ---- model and agent catalog, read live from OpenCode ----
 
-const EFFORT_LADDER = ["none", "minimal", "low", "medium", "high", "xhigh", "max"];
+const EFFORT_LADDER = ["none", "minimal", "low", "medium", "high", "xhigh", "max", "ultra"];
 const FALLBACK_EFFORTS = ["none", "low", "high", "max"];
 // OpenCode's own free models (opencode provider, "-free" or zero cost) are left out unless OPENCODE_INCLUDE_FREE=1.
 // Zero cost alone is not "free": subscription and local providers report $0 too, and are kept.
@@ -747,11 +818,11 @@ function pickAgent(args) {
 }
 
 function workersText() {
-  const list = Object.entries(workers());
+  const list = [...Object.entries(workers()), ...Object.entries(codexWorkers())];
   if (!list.length) return "";
   return (
-    "NAMED WORKERS: when the user names one of these, call this tool with its name as `agent` (no `model` needed; `effort` overrides its default). They run Claude Code itself:\n" +
-    list.map(([n, w]) => `${n} (${w.model}${w.effort ? ` ${w.effort}` : ""}${w.readOnly ? ", read-only" : ""})${w.description ? `: ${w.description.slice(0, 90)}` : ""}`).join("\n") +
+    "NAMED WORKERS: when the user names one of these, call this tool with its name as `agent` (no `model` needed; `effort` overrides its default). They run Claude Code itself, or the Codex CLI where marked:\n" +
+    list.map(([n, w]) => `${n} (${w.runs === "codex" ? `Codex ${w.model || "default"}` : w.model}${w.effort ? ` ${w.effort}` : ""}${w.readOnly ? ", read-only" : ""})${w.description ? `: ${w.description.slice(0, 90)}` : ""}`).join("\n") +
     "\n\n"
   );
 }
@@ -759,6 +830,9 @@ function workersText() {
 // The model a job runs on, for checking `effort`: the explicit `model`, else the agent's own model.
 function resolveModel(args) {
   if (args.model) return String(args.model).replace(/#.*$/, "");
+  if (args._w?.runs === "codex") return codexRef(args._w);
+  const cx = args.agent && codexWorkers()[args.agent];
+  if (cx) return codexRef(cx);
   const w = args.agent && workers()[args.agent];
   if (w) return `${CLAUDE_PROVIDER}/${w.model}`;
   const name = pickAgent(args);
@@ -783,7 +857,17 @@ async function validate(args) {
   }
   // a model named in the call is checked before anything is read from OpenCode
   if (args.model && offReason(args.model)) return switchedOff(args.model);
-  if (isClaudeJob(args)) {
+  const kind = kindOf(args);
+  if (kind === "codex") {
+    if (!CODEX_EXE) return "the Codex CLI (codex) was not found; set CODEX_EXE";
+    const w = args._w || (args.agent ? codexWorkers()[args.agent] : null);
+    if (w?.readOnly && args.allow_edits) return `worker "${w.name}" is read-only; run it without allow_edits, or pick another worker`;
+    if (args.model && codexModel(args.model) && !CODEX_MODEL.test(codexModel(args.model))) return `"${args.model}" is not a Codex model name; pass codex/<model>, e.g. codex/gpt-6.2-sol`;
+    if (args.effort && !CODEX_EFFORTS.includes(args.effort)) return `Codex effort levels are ${CODEX_EFFORTS.join(", ")}`;
+    if (args.session && !CLAUDE_SESSION.test(args.session)) return "that session is an OpenCode one; continue it with the worker that started it";
+    return "";
+  }
+  if (kind === "claude") {
     if (!CLAUDE_EXE) return "Claude Code's CLI (claude) was not found; set CLAUDE_EXE";
     const w = args.agent ? workers()[args.agent] : null;
     if (args.agent && !w) return `"${args.agent}" is an OpenCode agent; a claude-code/* job runs Claude Code itself. Claude workers: ${Object.keys(workers()).join(", ") || "(none defined)"}`;
@@ -840,6 +924,7 @@ async function validate(args) {
 // The model an OpenCode worker runs on: its own `model`, else its agent's.
 function workerModel(w) {
   if (w.runs === "claude") return `${CLAUDE_PROVIDER}/${w.model}`;
+  if (w.runs === "codex") return codexRef(w);
   if (w.model) return w.model;
   const a = catalog?.agents.find((x) => x.name === w.agent);
   return a ? a.model.replace(/#.*$|\s.*$/, "") : "";
@@ -849,6 +934,9 @@ function workerLine(w, isDefault) {
   const facts = [];
   if (w.runs === "claude") {
     facts.push(`Claude Code ${w.model}`, "uses the Claude plan");
+    if (w.effort) facts.push(`effort ${w.effort}`);
+  } else if (w.runs === "codex") {
+    facts.push(`Codex CLI${w.model ? ` on ${w.model}` : ""}`, "not the Claude plan", "can generate images");
     if (w.effort) facts.push(`effort ${w.effort}`);
   } else {
     const ref = workerModel(w);
@@ -868,7 +956,7 @@ function workerLines() {
 // every effort level any worker's model has, in ladder order
 function workerEfforts() {
   const used = new Set();
-  for (const w of Object.values(workerSet().list)) for (const e of w.runs === "claude" ? CLAUDE_EFFORTS : findModel(workerModel(w))?.efforts || []) used.add(e);
+  for (const w of Object.values(workerSet().list)) for (const e of w.runs === "claude" ? CLAUDE_EFFORTS : w.runs === "codex" ? CODEX_EFFORTS : findModel(workerModel(w))?.efforts || []) used.add(e);
   const levels = EFFORT_LADDER.filter((l) => used.has(l));
   return levels.length ? levels : FALLBACK_EFFORTS;
 }
@@ -907,13 +995,18 @@ function useWorker(a) {
   if (name === undefined || !list[name]) name = def;
   const w = list[name];
   if (!w) return `no worker is set up. ${offer}`;
-  const claudeSession = CLAUDE_SESSION.test(String(a.session || ""));
-  if (a.session && claudeSession !== (w.runs === "claude"))
-    return `session ${a.session} is ${claudeSession ? "a Claude Code" : "an OpenCode"} session and worker "${name}" runs ${w.runs === "claude" ? "Claude Code" : "OpenCode"}; pass the worker that started it as \`worker\`. ${offer}`;
+  if (a.session) {
+    // a UUID is a Claude Code or a Codex session; which of the two, only the job that ran it can say
+    const kinds = { claude: "Claude Code", codex: "Codex", opencode: "OpenCode" };
+    const started = list[previousSession(a.session)?.worker]?.runs;
+    const was = CLAUDE_SESSION.test(String(a.session)) ? (started && started !== "opencode" ? started : w.runs === "codex" ? "codex" : "claude") : "opencode";
+    if (was !== w.runs)
+      return `session ${a.session} is ${was === "opencode" ? "an" : "a"} ${kinds[was]} session and worker "${name}" runs ${kinds[w.runs]}; pass the worker that started it as \`worker\`. ${offer}`;
+  }
   if (w.readOnly && a.allow_edits) return `worker "${name}" is read-only; run it without allow_edits, or pick another worker. ${offer}`;
   a._w = w;
-  a.agent = w.runs === "claude" ? undefined : w.agent;
-  a.model = w.runs === "claude" ? `${CLAUDE_PROVIDER}/${w.model}` : w.model || undefined;
+  a.agent = w.runs === "opencode" ? w.agent : undefined;
+  a.model = w.runs === "claude" ? `${CLAUDE_PROVIDER}/${w.model}` : w.runs === "codex" ? codexRef(w) : w.model || undefined;
   a.effort ||= w.effort || undefined;
   return "";
 }
@@ -925,7 +1018,7 @@ const TOOL_TAIL = () =>
 const COMMON_PROPS = () => ({
   prompt: { type: "string", description: "Full, self-contained task description." },
   directory: { type: "string", description: "Working directory for the worker (absolute path). Defaults to this server's cwd." },
-  files: { type: "array", items: { type: "string" }, description: "Absolute paths of files to attach to the prompt." },
+  files: { type: "array", items: { type: "string" }, description: "Absolute paths of files to attach to the prompt (a Codex worker sees attached images)." },
   allow_edits: { type: "boolean", description: "Let the worker modify files and run commands (also approves its permission prompts). Default false: a read-only job." },
   session: {
     type: "string",
@@ -1004,7 +1097,7 @@ const buildOpenTool = () => ({
       model: {
         type: "string",
         description:
-          `provider/id. Default: the agent's own model (${MODEL}#high for ${DEFAULT_AGENT}). claude-code/fable, opus, sonnet or haiku run Claude Code itself (efforts low-max; edit jobs in its auto permission mode).` +
+          `provider/id. Default: the agent's own model (${MODEL}#high for ${DEFAULT_AGENT}). claude-code/fable, opus, sonnet or haiku run Claude Code itself (efforts low-max; edit jobs in its auto permission mode).${CODEX_EXE ? " codex/<model> (codex/default: the one Codex is set to) runs the Codex CLI, which can also generate images." : ""}` +
           modelsText(),
       },
       effort: {
@@ -1499,18 +1592,62 @@ function absorbClaude(job, acc, ev) {
   }
 }
 
+// Reads one Codex event (`codex exec --json`) into the job's running summary:
+// thread.started {thread_id}, item.started / item.completed {item: {id, type, …}}, turn.completed {usage},
+// turn.failed {error}, error {message}. The last agent_message is the reply. An item of type "error" is a notice
+// (a config key Codex ignores), not a failure. Generated images are not in the stream: see codexImages.
+export function absorbCodex(job, acc, ev) {
+  const s = job.state;
+  if (ev.type === "thread.started" && ev.thread_id && !s.session) s.session = ev.thread_id;
+  const item = ev.item && typeof ev.item === "object" ? ev.item : null;
+  if (item && (ev.type === "item.started" || ev.type === "item.completed")) {
+    const ended = ev.type === "item.completed";
+    const call =
+      item.type === "command_execution" ? ["shell", { command: codexCommand(item.command) }]
+      : item.type === "mcp_tool_call" ? [`${item.server || "mcp"}.${item.tool || "tool"}`, {}]
+      : item.type === "web_search" ? ["web_search", { description: item.query }]
+      : item.type === "file_change" ? ["apply_patch", { path: item.changes?.[0]?.path }]
+      : null;
+    if (item.type === "agent_message" && ended && item.text) {
+      acc.texts.push(item.text);
+      acc.final = item.text;
+      s.retry = "";
+    }
+    if (call) {
+      const key = item.id || `${call[0]}#${acc.tools}`;
+      s.lastTool = call[0];
+      if (ended) {
+        acc.flights.delete(key);
+        acc.tools++;
+      } else acc.flights.set(key, { label: toolLabel(...call), since: Date.now() });
+    }
+    if (item.type === "file_change" && ended)
+      for (const c of Array.isArray(item.changes) ? item.changes : []) if (typeof c?.path === "string" && !s.files.includes(c.path)) s.files.push(c.path);
+  }
+  if (ev.type === "turn.started") acc.final = undefined;
+  if (ev.type === "turn.completed") {
+    acc.flights.clear();
+    acc.tokens = (acc.tokens || 0) + (ev.usage?.input_tokens || 0) + (ev.usage?.output_tokens || 0);
+    acc.reasoning += ev.usage?.reasoning_output_tokens || 0;
+  }
+  // a stream that dropped is retried by Codex itself and reported as an error event; a turn that failed is final
+  if (ev.type === "error") s.retry = String(ev.message || "").slice(0, 160);
+  if (ev.type === "turn.failed") acc.errors.push(String(ev.error?.message || "the turn failed").slice(0, 1000));
+}
+
 async function runAgent(job, args) {
   let lease;
   try {
     let checkSession=false;
-    if (args.session && !isClaudeJob(args)) {
+    const viaOpencode = kindOf(args) === "opencode";
+    if (args.session && viaOpencode) {
       const earlier = previousSession(args.session,job.state.id);
       // Before 3.4 even --standalone used the personal DB.
       if (earlier && ((earlier.serviceMode ?? "owner") === "owner") !== workerSet().magic)
         return finish(job,"failed",`This session belongs to the ${earlier.serviceMode && earlier.serviceMode !== "owner" ? "worker" : "personal"} database. Switch the Workers Context setting back to continue it, or start a new session.`);
       checkSession=!earlier;
     }
-    if (!isClaudeJob(args) && !workerSet().magic) {
+    if (viaOpencode && !workerSet().magic) {
       // Waiting for the worker service must not outlive a cancel, and opencode_list says what is waited for.
       lease = await profile.acquire({
         cancelled: () => job.cancelled || cancelAsked(job.state.id),
@@ -1553,17 +1690,42 @@ async function runAgent(job, args) {
 function runClient(job, { prompt, directory, files = [], allow_edits = false, agent, session, effort, model, _w }, lease) {
   return new Promise((resolve) => {
     const s = job.state;
-    const claude = isClaudeJob({ model, session, agent, _w });
-    const worker = _w ? (claude ? _w : null) : claude && agent ? workers()[agent] : null;
+    const kind = kindOf({ model, session, agent, _w });
+    const codex = kind === "codex";
+    // `claude` below: the job is a CLI's own process (Claude Code or Codex), with no OpenCode service behind it
+    const claude = kind !== "opencode";
+    const worker = !claude ? null : _w || (agent ? (codex ? codexWorkers() : workers())[agent] : null);
     if (worker) {
-      model ||= `${CLAUDE_PROVIDER}/${worker.model}`;
+      model ||= codex ? codexRef(worker) : `${CLAUDE_PROVIDER}/${worker.model}`;
       effort ||= worker.effort;
       allow_edits = allow_edits && !worker.readOnly;
     }
     let exe = OPENCODE_EXE;
     let args;
     let ocArgs;
-    if (claude) {
+    if (codex) {
+      exe = CODEX_EXE;
+      // headless, JSON events, the prompt on stdin. Settings go in as config overrides, which `exec resume` takes
+      // too: read-only jobs get the read-only sandbox; edit jobs may write in the working folder, and what needs
+      // more (the network, another folder) is put to Codex's automatic reviewer, since nobody is there to ask.
+      args = ["exec", ...(session ? ["resume", session] : []), "-", "--json", "--skip-git-repo-check"];
+      const set = (k, v) => args.push("-c", `${k}=${JSON.stringify(v)}`);
+      if (allow_edits) {
+        set("sandbox_mode", "workspace-write");
+        set("approval_policy", "on-request");
+        set("approvals_reviewer", "auto_review");
+      } else {
+        set("sandbox_mode", "read-only");
+        set("approval_policy", "never");
+      }
+      if (codexModel(model)) args.push("-m", codexModel(model));
+      if (effort) set("model_reasoning_effort", effort);
+      const images = files.filter((f) => IMAGE_FILE.test(f));
+      const others = files.filter((f) => !IMAGE_FILE.test(f));
+      if (worker?.instructions && !session) prompt = `${worker.instructions}\n\n${prompt}`;
+      if (others.length) prompt = `${prompt}\n\nFiles to read first:\n${others.join("\n")}`;
+      for (const f of images) args.push("-i", f); // variadic: keep them last
+    } else if (claude) {
       exe = CLAUDE_EXE;
       // headless, JSON events, no MCP servers (so a worker never starts this bridge again);
       // edit jobs use auto mode (Claude's own safety check approves actions), read-only jobs don't-ask mode
@@ -1598,8 +1760,8 @@ function runClient(job, { prompt, directory, files = [], allow_edits = false, ag
       };
       args = ocArgs(session, files);
     }
-    const stdinFor = (text) => (allow_edits ? text : `READ-ONLY TASK: do not create, modify or delete any files and do not run state-changing commands.\n\n${text}`);
-    const take = claude ? absorbClaude : absorb;
+    const stdinFor = (text) => (allow_edits ? text : `${codex ? CODEX_READ_ONLY_NOTE : READ_ONLY_NOTE}\n\n${text}`);
+    const take = codex ? absorbCodex : claude ? absorbClaude : absorb;
 
     const acc = { texts: [], errors: [], cost: 0, reasoning: 0, stderr: "", tools: 0, peakIdle: 0, stepOpen: false, flights: new Map(), background: null };
     const log = createWriteStream(s.log);
@@ -1615,7 +1777,7 @@ function runClient(job, { prompt, directory, files = [], allow_edits = false, ag
       spawn(exe, withArgs, {
         cwd,
         // OpenCode takes its working folder from PWD when set, and an inherited PWD is this server's folder
-        env: claude ? claudeEnv(cwd) : lease ? profile.environment(lease.svc, cwd) : { ...process.env, PWD: cwd },
+        env: codex ? codexEnv(cwd) : claude ? claudeEnv(cwd) : lease ? profile.environment(lease.svc, cwd) : { ...process.env, PWD: cwd },
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
         detached: process.platform !== "win32",
@@ -1817,7 +1979,10 @@ function runClient(job, { prompt, directory, files = [], allow_edits = false, ag
       const ok = code === 0 && !!text && !acc.errors.length;
       const left = s.timeoutMs - (Date.now() - s.running);
       if (!ok && !claude && s.session && (s.resumed || 0) < RESUMES && left > RESUME_WAIT_MS + 30000 && serviceDropped([...acc.errors, acc.stderr])) return void resume();
-      if (!ok) return end("failed", code === 0 ? (text ? "the agent reported errors" : "empty reply") : `opencode exited ${code}`);
+      if (!ok) return end("failed", code === 0 ? (text ? "the agent reported errors" : "empty reply") : `${codex ? "codex" : kind === "claude" ? "claude" : "opencode"} exited ${code}`);
+      // Codex's image tool reports nothing in its events: the files it saved for this session during this job
+      const images = codex ? codexImages(s.session, s.running - 2000) : [];
+      if (images.length) s.images = images;
       ended = true;
       clearTimeout(wallTimer);
       clearInterval(idleTimer);
@@ -1825,7 +1990,11 @@ function runClient(job, { prompt, directory, files = [], allow_edits = false, ag
       s.inFlight = null;
       const footer =
         "\n\n---\n" +
-        (s.session ? `session: ${s.session} (pass as \`session\` to continue this conversation) · cost $${acc.cost.toFixed(4)}${claude ? "" : ` · reasoning ${acc.reasoning} tok`}\n` : "") +
+        (images.length ? `images generated (open one with the Read tool to see it):\n${images.join("\n")}\n` : "") +
+        (s.session
+          ? `session: ${s.session} (pass as \`session\` to continue this conversation) · ` +
+            (codex ? `${acc.tokens || 0} tok · reasoning ${acc.reasoning} tok\n` : `cost $${acc.cost.toFixed(4)}${claude ? "" : ` · reasoning ${acc.reasoning} tok`}\n`)
+          : "") +
         `stats: ${stats(job, acc)}` +
         (s.resumed ? `\nnote: ${s.note}` : "") + (s.profileNote ? `\nworker service: ${s.profileNote}` : "");
       // the cap keeps the footer: cut the body, then append it
@@ -2073,7 +2242,7 @@ const send = (msg) => process.stdout.write(JSON.stringify(msg) + "\n");
 // What this client offers, kept for opencode_list and in clients.jsonl: whether a client can take a long job as an
 // MCP task (the io.modelcontextprotocol/tasks extension) is known only from what it sends.
 const TASKS_EXT = "io.modelcontextprotocol/tasks";
-const VERSION = "3.6.0";
+const VERSION = "3.7.0";
 
 // ---- MCP tasks (OPENCODE_TASKS=1) ----
 // With protocol 2026-07-28 and the tasks extension a client takes a long job as a task: opencode_run returns at

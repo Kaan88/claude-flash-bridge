@@ -176,6 +176,8 @@ class Server {
         OPENCODE_BRIDGE_NO_MAIN: "",
         OPENCODE_TASKS: "",
         OPENCODE_CLAUDE: "0",
+        OPENCODE_CODEX: "0",
+        CODEX_EXE: "",
         OPENCODE_PROBE_MS: "500",
         OPENCODE_SERVICE_FILE: join(root, "no-service.json"),
         OPENCODE_RESUME_WAIT_MS: "200",
@@ -590,6 +592,106 @@ await test("opencode_list names this session's ended jobs whose reply nobody col
 });
 listed.stop();
 
+// ---- a worker that runs the Codex CLI, against the fake codex ----
+
+await test("Codex's events are read: the wrapped command, the last message as the reply, a notice is no error", () => {
+  assert.equal(bridge.codexCommand('"C:\\\\Users\\\\me\\\\pwsh.exe" -Command \'git status\''), "git status");
+  assert.equal(bridge.codexCommand('bash -lc "npm test"'), "npm test");
+  assert.equal(bridge.codexCommand("cargo build"), "cargo build");
+  const job = { state: { session: "", files: [], lastTool: "", retry: "" } };
+  const acc = { texts: [], errors: [], cost: 0, reasoning: 0, tools: 0, flights: new Map() };
+  const take = (ev) => bridge.absorbCodex(job, acc, ev);
+  take({ type: "thread.started", thread_id: "01a2376e-be0e-7fb0-92e7-bcaae2a5cd7c" });
+  take({ type: "item.completed", item: { id: "i0", type: "error", message: "ignored setting" } });
+  take({ type: "turn.started" });
+  take({ type: "item.completed", item: { id: "i1", type: "agent_message", text: "first" } });
+  take({ type: "item.started", item: { id: "i2", type: "command_execution", command: "bash -lc 'npm test'" } });
+  assert.equal([...acc.flights.values()][0].label, 'shell "npm test"');
+  take({ type: "item.completed", item: { id: "i2", type: "command_execution", command: "bash -lc 'npm test'", exit_code: 0 } });
+  take({ type: "item.completed", item: { id: "i3", type: "file_change", changes: [{ path: "a.js", kind: "update" }, { path: "b.js", kind: "add" }] } });
+  take({ type: "item.completed", item: { id: "i4", type: "agent_message", text: "last" } });
+  take({ type: "turn.completed", usage: { input_tokens: 10, output_tokens: 3, reasoning_output_tokens: 2 } });
+  assert.equal(job.state.session, "01a2376e-be0e-7fb0-92e7-bcaae2a5cd7c");
+  assert.deepEqual([acc.final, acc.tools, acc.flights.size, acc.errors.length, acc.tokens, acc.reasoning], ["last", 2, 0, 0, 13, 2]);
+  assert.deepEqual(job.state.files, ["a.js", "b.js"]);
+  take({ type: "turn.failed", error: { message: "no" } });
+  assert.deepEqual(acc.errors, ["no"]);
+  assert.deepEqual(bridge.codexImages("ses_x"), [], "only a Codex session has an image folder");
+});
+
+const codexExe = join(binDir, process.platform === "win32" ? "codex.exe" : "codex");
+try {
+  linkSync(process.execPath, codexExe);
+} catch {
+  copyFileSync(process.execPath, codexExe);
+}
+const codexFile = join(root, "workers-codex.json");
+writeFileSync(
+  codexFile,
+  JSON.stringify({
+    default: "flash",
+    workers: {
+      flash: { runs: "opencode", agent: "deepseek-flash" },
+      cx: { runs: "codex", model: "gpt-test", effort: "high", instructions: "Be brief.", description: "Codex worker." },
+      cxro: { runs: "codex", readOnly: true },
+      cc: { runs: "claude", model: "sonnet" },
+    },
+  }),
+);
+const codexHomeDir = join(root, "codex-home");
+const cx = new Server("state-codex", { OPENCODE_ALLOW_ANY: "", BRIDGE_WORKERS_FILE: codexFile, CODEX_EXE: codexExe, CODEX_HOME: codexHomeDir, CLAUDE_CODE_SESSION_ID: "host" });
+const codexCalls = () => readFileSync(join(fakeDir, "codex.log"), "utf8").trim().split("\n").map((l) => JSON.parse(l));
+await test("a Codex worker is listed, runs `codex exec` with its model and effort, and reports the images it generated", async () => {
+  await cx.start("claude-code");
+  const props = (await cx.rpc("tools/list", {})).result.tools[0].inputSchema.properties;
+  assert.match(props.worker.description, /^cx \(Codex CLI on gpt-test, not the Claude plan, can generate images, effort high\): Codex worker\.$/m);
+  assert.match(props.worker.description, /^cxro \(Codex CLI, not the Claude plan, can generate images, read-only\)$/m);
+  assert.ok(props.effort.enum.includes("ultra"));
+  const first = await cx.call("opencode_run", { prompt: "FAKE:image draw it", worker: "cx", allow_edits: true, files: ["C:/x/ref.png", "C:/x/spec.md"] });
+  assert.match(first.text, /on worker cx \(codex\/gpt-test#high\)/);
+  const r = await cx.result(started(first.text));
+  assert.match(r.text, /^CODEX PONG\n/, "the last message is the reply");
+  assert.match(r.text, /images generated \(open one with the Read tool to see it\):\n.*generated_images.*exec-1\.png\n/);
+  assert.match(r.text, /session: [0-9a-f-]{36} .* · 105 tok · reasoning 2 tok/);
+  assert.match(r.text, /stats: 2 tool calls .* last tool apply_patch/);
+  const call = codexCalls().at(-1);
+  assert.deepEqual(call.argv.slice(0, 4), ["exec", "-", "--json", "--skip-git-repo-check"]);
+  const flags = call.argv.join(" ");
+  assert.match(flags, /-c sandbox_mode="workspace-write" -c approval_policy="on-request" -c approvals_reviewer="auto_review" -m gpt-test -c model_reasoning_effort="high" -i C:\/x\/ref\.png$/);
+  assert.match(call.prompt, /^Be brief\.\n\nFAKE:image draw it\n\nFiles to read first:\nC:\/x\/spec\.md$/);
+  assert.deepEqual(call.claude, [], "the host session's CLAUDE_* variables are not passed on");
+});
+await test("a read-only Codex job gets the read-only sandbox, and its session goes back to Codex with `exec resume`", async () => {
+  const r = await cx.result(await cx.run({ prompt: "look", worker: "cxro" }));
+  const ses = /session: ([0-9a-f-]{36})/.exec(r.text)[1];
+  let call = codexCalls().at(-1);
+  assert.match(call.argv.join(" "), /^exec - --json --skip-git-repo-check -c sandbox_mode="read-only" -c approval_policy="never"$/);
+  assert.match(call.prompt, /^READ-ONLY TASK: .*image tool is still allowed.*\n\nlook$/);
+  assert.doesNotMatch(r.text, /images generated/);
+  const again = await cx.call("opencode_run", { prompt: "more", session: ses });
+  assert.match(again.text, /on worker cxro \(codex\/default\)/, again.text);
+  await cx.result(started(again.text));
+  call = codexCalls().at(-1);
+  assert.deepEqual(call.argv.slice(0, 4), ["exec", "resume", ses, "-"]);
+  const refused = async (args, re) => {
+    const x = await cx.call("opencode_run", { prompt: "x", ...args });
+    assert.equal(x.isError, true, JSON.stringify(args));
+    assert.match(x.text, re);
+  };
+  await refused({ worker: "cc", session: ses }, /is a Codex session and worker "cc" runs Claude Code/);
+  await refused({ worker: "flash", session: ses }, /is a Codex session and worker "flash" runs OpenCode/);
+  await refused({ worker: "cx", session: "ses_fake1" }, /is an OpenCode session and worker "cx" runs Codex/);
+  await refused({ worker: "cxro", allow_edits: true }, /^worker "cxro" is read-only/);
+  await refused({ worker: "cx", effort: "none" }, /^worker "cx": Codex effort levels are low, medium, high, xhigh, max, ultra$/);
+});
+await test("a Codex turn that fails is a failed job with the error and the session", async () => {
+  const r = await cx.result(await cx.run({ prompt: "FAKE:fail", worker: "cx" }));
+  assert.match(r.text, /^status: failed \(codex exited 1\)/);
+  assert.match(r.text, /errors: model said no/);
+  assert.match(r.text, /resume: its process tree was killed/);
+});
+cx.stop();
+
 await test("without OPENCODE_TASKS the newer protocol is unknown, so a client falls back to initialize", async () => {
   const off = new Server("state-tasks-off");
   const r = await off.rpc("server/discover", { _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} } });
@@ -656,7 +758,7 @@ await test("with OPENCODE_TASKS a job is an MCP task: the run returns at once an
   assert.match(gone.result.content[0].text, /^status: cancelled/);
 
   // the older protocol still works on the same server
-  assert.equal((await t.start()).serverInfo.version, "3.6.0");
+  assert.equal((await t.start()).serverInfo.version, "3.7.0");
   t.stop();
 });
 

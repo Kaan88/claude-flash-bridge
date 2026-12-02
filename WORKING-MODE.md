@@ -19,6 +19,7 @@ with what runs it and whether it uses my Claude plan. Nothing else can be run: t
 |---|---|---|
 | A worker that runs an OpenCode agent (the default one is DeepSeek Flash) | No | Default implementer: well-specified code changes, tests, bug fixes with a known cause, mechanical refactors, docs, bulk reading and summarising, first-pass review |
 | A worker that runs Claude Code | Yes | Work that needs Claude-level judgement in the background: a review before a commit, a task an OpenCode worker failed at twice |
+| A worker that runs the Codex CLI | No (my ChatGPT plan) | A second opinion from another model family, and images: its reply lists the image files it generated |
 | A subagent of this session | Yes | Fast lookups that need this conversation's context |
 | You | Most | Design, ambiguous debugging, splitting work, writing specs, reviewing diffs, final decisions |
 
