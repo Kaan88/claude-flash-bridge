@@ -59,6 +59,17 @@ export function bridgePage(root) {
     act(async () => {
       notice(await invoke("bridge_install"), "ok");
     });
+  // An installation from before 4.0.0 that the setup has not moved to the new names yet.
+  if (b.unmigrated)
+    root.append(
+      el(
+        "section",
+        { class: "card" },
+        el("div", { class: "backendhead" }, el("h3", { text: "Not migrated to version 4" }), el("div", { class: "actions" }, button("Run the setup", run, "primary"))),
+        el("p", { text: `The bridge's settings are still in ${b.unmigrated}, where versions before 4.0.0 kept them. Version 4 does not read that folder, so until the setup has run Claude's workers do not start and this app saves no worker list.` }),
+        el("p", { class: "hint", text: 'The setup moves the settings, registers the server under its new name ("workers") in Claude Code and Claude Desktop, and renames the tools in your permission rules. It refuses while jobs of the old installation are still running. Afterwards restart your Claude sessions and press Check again.' }),
+      ),
+    );
   root.append(
     el(
       "section",

@@ -319,7 +319,7 @@ export function importCandidates(models, agents = {}) {
 }
 
 // ---- workers: the one list of what Claude can run through the bridge ----
-// File (read by the bridge, ~/.config/opencode-bridge/workers.json):
+// File (read by the bridge, ~/.config/claude-workers/workers.json):
 // { "default": "<name>", "workers": { "<name>": { runs: "opencode", agent, model?, effort?, readOnly?, disabled?, description? }
 //                                   | { runs: "claude", model, effort?, readOnly?, disabled?, description?, instructions? }
 //                                   | { runs: "codex", model?, effort?, readOnly?, disabled?, description?, instructions? } } }

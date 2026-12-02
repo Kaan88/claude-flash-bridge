@@ -1,9 +1,9 @@
 # Workers Studio
 
 The desktop app of this repository (it was OpenCode Config Studio, in a repository of its own, until the two were
-joined). It edits the list of workers Claude Code can hand work to through the [bridge](../README.md), installs and
+joined; its executable and package took the name Workers Studio in 4.0.0). It edits the list of workers Claude Code can hand work to through the [bridge](../README.md), installs and
 updates that bridge, and edits OpenCode's `~/.config/opencode/opencode.json`, shared by the CLI and OpenCode Desktop.
-It is one executable, `OpenCodeConfigStudio.exe` (about 5 MB), and needs nothing else: it runs on WebView2, which
+It is one executable, `WorkersStudio.exe` (about 5 MB), and needs nothing else: it runs on WebView2, which
 ships with Windows 10/11.
 
 OpenCode can sign in to its built-in providers (`opencode auth login`) but has no way to add your own backends.
@@ -38,7 +38,7 @@ local models) run on. Everyday edits are plain switches and fields, no JSON.
   out of Claude's workers: bridge 3.4.0 runs OpenCode jobs on a shared worker service with a copy of the config
   that leaves the plugin out (`magicContextInJobs` in the bridge's workers file; on unless set to `true`).
 - **Advanced.** Every other setting through a form generated from OpenCode's schema, and the raw JSON.
-- **Workers.** The one list of what Claude may run through the bridge, saved to `~/.config/opencode-bridge/workers.json`.
+- **Workers.** The one list of what Claude may run through the bridge, saved to `~/.config/claude-workers/workers.json`.
   A worker runs Claude Code itself (model, effort, instructions), the Codex CLI (a Codex model id or Codex's own,
   effort, instructions; it can generate images) or an OpenCode agent (optionally on another model);
   each has a description Claude reads, can be read-only, and one is the default. Claude sees these names and nothing
@@ -50,7 +50,8 @@ local models) run on. Everyday edits are plain switches and fields, no JSON.
   Worker key entry goes over a private stdin pipe to the bridge helper and on to the worker service; it isn't
   saved in the Studio config or its backups. Status uses OpenCode's integration metadata, never its secret export.
 - **Bridge.** What does what, whether the bridge is installed, its version and the latest one, where it is registered
-  (Claude Code, Claude Desktop), whether Node.js, the Claude Code CLI, OpenCode and the Codex CLI are found, and a button that opens a terminal running the bridge's own setup script to install or
+  (as `workers` in Claude Code and Claude Desktop), whether an installation from before 4.0.0 still has to be moved
+  to the new names (the setup does that; until then Studio saves no worker list and starts no sign-in), whether Node.js, the Claude Code CLI, OpenCode and the Codex CLI are found, and a button that opens a terminal running the bridge's own setup script to install or
   update it. That is the script as it is on the repository's `main` branch at that moment (the command is shown on
   the page); it is not pinned to a version or checked against a checksum.
 - **Reload OpenCode** runs `opencode reload` so the running service picks up the saved file.
@@ -71,7 +72,8 @@ local models) run on. Everyday edits are plain switches and fields, no JSON.
 |---|---|
 | `OPENCODE_GUI_CONFIG` | edit another JSON/JSONC file |
 | `OPENCODE_EXE` | full path to `opencode.exe` if it isn't found |
-| `BRIDGE_JOB_HOME` | parent of the bridge's worker service contract (`~/.config/opencode-bridge/job-service.json` by default) |
+| `WORKERS_HOME` | the bridge's settings folder (`~/.config/claude-workers` by default): the worker list and the worker service contract `job-service.json` |
+| `WORKERS_FILE` | another worker list than `workers.json` in that folder |
 | `STUDIO_WORKER_AUTH_HELPER` | optional absolute path to a staged `bridge-auth.mjs` for signing in before a bridge upgrade; normally Studio uses the registered installation |
 
 ## Build
@@ -84,7 +86,7 @@ npm test
 npm run build
 ```
 
-The exe is `src-tauri/target/release/OpenCodeConfigStudio.exe`. In a deeply nested folder the MSVC linker can hit
+The exe is `src-tauri/target/release/WorkersStudio.exe`. In a deeply nested folder the MSVC linker can hit
 Windows' 260-character path limit (`LNK1104`); build with a short `CARGO_TARGET_DIR` (e.g. `$env:CARGO_TARGET_DIR="C:\t\ocs"`),
 and the exe lands in `<that>\release\`. `npm run dev` runs it with live reload of the Rust side.
 

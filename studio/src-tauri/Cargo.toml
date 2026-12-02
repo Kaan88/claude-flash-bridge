@@ -1,7 +1,7 @@
 [package]
-name = "opencode-config-studio"
+name = "workers-studio"
 version = "3.8.1"
-description = "Desktop editor for OpenCode's opencode.json"
+description = "Desktop editor for Claude's workers and OpenCode's opencode.json"
 edition = "2021"
 
 [build-dependencies]

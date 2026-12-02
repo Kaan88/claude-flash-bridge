@@ -1,4 +1,4 @@
-// OpenCode Config Studio: a small native shell around the editor UI. The UI does parsing, validation and
+// Workers Studio: a small native shell around the editor UI. The UI does parsing, validation and
 // comment-preserving edits; this side only touches the disk, the network and the opencode executable.
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
@@ -45,17 +45,38 @@ fn config_path() -> PathBuf {
     }
 }
 
-// The bridge's worker list (what Claude may run): BRIDGE_WORKERS_FILE, else ~/.config/opencode-bridge/workers.json.
-fn workers_path() -> PathBuf {
-    std::env::var_os("BRIDGE_WORKERS_FILE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| home().join(".config").join("opencode-bridge").join("workers.json"))
+// The bridge's settings folder: WORKERS_HOME, else ~/.config/claude-workers.
+fn settings_dir() -> PathBuf {
+    std::env::var_os("WORKERS_HOME").map(PathBuf::from).unwrap_or_else(|| home().join(".config").join("claude-workers"))
 }
 
-// The Claude workers file from before the one list: CLAUDE_WORKERS_FILE, else ~/.claude/claude-workers.json.
+// The bridge's worker list (what Claude may run): WORKERS_FILE, else workers.json in the settings folder.
+fn workers_path() -> PathBuf {
+    std::env::var_os("WORKERS_FILE").map(PathBuf::from).unwrap_or_else(|| settings_dir().join("workers.json"))
+}
+
+// Before 4.0.0 the settings folder was ~/.config/opencode-bridge. Studio never reads it. While it is there and
+// the new one is not, the bridge's setup has not moved it yet: Studio then makes nothing in the new place (the
+// setup would find two folders and leave both), and says what to do. The answer is the old folder.
+fn unmigrated_in(home: &Path, overridden: bool) -> Option<PathBuf> {
+    let old = home.join(".config").join("opencode-bridge");
+    (!overridden && !home.join(".config").join("claude-workers").exists() && old.is_dir()).then_some(old)
+}
+fn unmigrated() -> Option<PathBuf> {
+    unmigrated_in(&home(), std::env::var_os("WORKERS_HOME").is_some() || std::env::var_os("WORKERS_FILE").is_some())
+}
+fn unmigrated_error(old: &Path) -> String {
+    format!(
+        "This PC still has the bridge's settings from before version 4.0.0 in {}. Run the setup on the Bridge page first: it moves them to {}. Nothing was saved or started.",
+        old.display(),
+        settings_dir().display()
+    )
+}
+
+// The Claude workers file from before the one list: WORKERS_CLAUDE_FILE, else ~/.claude/claude-workers.json.
 // Only read, to make the first list from it.
 fn legacy_workers_path() -> PathBuf {
-    std::env::var_os("CLAUDE_WORKERS_FILE").map(PathBuf::from).unwrap_or_else(|| home().join(".claude").join("claude-workers.json"))
+    std::env::var_os("WORKERS_CLAUDE_FILE").map(PathBuf::from).unwrap_or_else(|| home().join(".claude").join("claude-workers.json"))
 }
 
 // "workers" is the bridge's worker list, "workers_legacy" the earlier Claude workers file; anything else (or
@@ -133,6 +154,11 @@ struct Saved {
 fn config_write(text: String, revision_seen: String, file: Option<String>) -> Result<Saved, String> {
     if file.as_deref() == Some("workers_legacy") {
         return Err("The earlier Claude workers file is only read.".into());
+    }
+    if file.as_deref() == Some("workers") {
+        if let Some(old) = unmigrated() {
+            return Err(unmigrated_error(&old));
+        }
     }
     if SAVING.swap(true, Ordering::SeqCst) {
         return Err("A save is already in progress.".into());
@@ -413,9 +439,11 @@ fn open_url(url: String) -> Result<(), String> {
 
 // ---- the bridge: is it installed and registered, and a way to install or update it ----
 
-const BRIDGE_SERVER_URL: &str = "https://raw.githubusercontent.com/Kaan88/claude-flash-bridge/main/server.mjs";
-const BRIDGE_SETUP_PS1: &str = "https://raw.githubusercontent.com/Kaan88/claude-flash-bridge/main/setup.ps1";
-const BRIDGE_SETUP_SH: &str = "https://raw.githubusercontent.com/Kaan88/claude-flash-bridge/main/setup.sh";
+const SERVER_URL: &str = "https://raw.githubusercontent.com/Kaan88/claude-workers/main/server.mjs";
+const SETUP_PS1_URL: &str = "https://raw.githubusercontent.com/Kaan88/claude-workers/main/setup.ps1";
+const SETUP_SH_URL: &str = "https://raw.githubusercontent.com/Kaan88/claude-workers/main/setup.sh";
+// The name Claude Code and Claude Desktop hold the server under, and its install folder in ~/.claude/mcp-servers.
+const SERVER_NAME: &str = "workers";
 
 #[derive(Serialize)]
 struct BridgeStatus {
@@ -430,6 +458,8 @@ struct BridgeStatus {
     opencode: bool,
     codex: bool,
     command: String,
+    // the settings folder of before 4.0.0, while the setup has not moved it yet
+    unmigrated: Option<String>,
 }
 
 fn desktop_config() -> PathBuf {
@@ -442,15 +472,15 @@ fn desktop_config() -> PathBuf {
     }
 }
 
-// The server.mjs a Claude configuration file starts under the name "opencode", if any. Nothing else of the
-// file leaves this function.
+// The server.mjs a Claude configuration file starts under the name "workers", if any. Nothing else of the
+// file leaves this function. An entry under a name of before 4.0.0 is not looked for: the setup replaces it.
 fn registered_server(file: &Path) -> Option<PathBuf> {
     let v: serde_json::Value = serde_json::from_slice(&fs::read(file).ok()?).ok()?;
-    let args = v.get("mcpServers")?.get("opencode")?.get("args")?.as_array()?;
+    let args = v.get("mcpServers")?.get(SERVER_NAME)?.get("args")?.as_array()?;
     args.iter().filter_map(|a| a.as_str()).find(|a| a.ends_with("server.mjs")).map(PathBuf::from)
 }
 
-// serverInfo: { name: "opencode-agent", version: "3.0.0" } in the bridge's server.mjs
+// const VERSION = "4.0.0" in the bridge's server.mjs; before 3.0, serverInfo: { name: "…", version: "…" }
 fn server_version(text: &str) -> Option<String> {
     if let Some((_, version)) = text.split_once("const VERSION = \"") {
         return Some(version.split_once('"')?.0.to_string());
@@ -476,10 +506,15 @@ fn codex_install() -> PathBuf {
 // The one-step setup of the bridge's README: installs what is missing, updates the bridge, registers it.
 fn bridge_setup_command() -> String {
     if cfg!(windows) {
-        format!("irm {BRIDGE_SETUP_PS1} | iex")
+        format!("irm {SETUP_PS1_URL} | iex")
     } else {
-        format!("curl -fsSL {BRIDGE_SETUP_SH} | bash")
+        format!("curl -fsSL {SETUP_SH_URL} | bash")
     }
+}
+
+// Where the setup installs the bridge when it is registered nowhere.
+fn default_server() -> PathBuf {
+    home().join(".claude").join("mcp-servers").join(SERVER_NAME).join("server.mjs")
 }
 
 #[tauri::command]
@@ -490,10 +525,10 @@ async fn bridge_status() -> Result<BridgeStatus, String> {
         let server = code
             .clone()
             .or_else(|| desktop.clone())
-            .unwrap_or_else(|| home().join(".claude").join("mcp-servers").join("opencode-agent").join("server.mjs"));
+            .unwrap_or_else(default_server);
         let text = fs::read_to_string(&server).ok();
         let none = HashMap::new();
-        let latest = get(BRIDGE_SERVER_URL, &none, Duration::from_secs(6)).ok().filter(|r| r.status == 200).and_then(|r| server_version(&r.body));
+        let latest = get(SERVER_URL, &none, Duration::from_secs(6)).ok().filter(|r| r.status == 200).and_then(|r| server_version(&r.body));
         let claude_exe = if cfg!(windows) { "claude.exe" } else { "claude" };
         BridgeStatus {
             dir: server.parent().map(|p| p.display().to_string()).unwrap_or_default(),
@@ -507,6 +542,7 @@ async fn bridge_status() -> Result<BridgeStatus, String> {
             opencode: studio_opencode_program().is_some(),
             codex: on_path("codex") || codex_install().is_file(),
             command: bridge_setup_command(),
+            unmigrated: unmigrated().map(|p| p.display().to_string()),
         }
     })
     .await
@@ -521,7 +557,7 @@ fn bridge_install() -> Result<String, String> {
     {
         let command = bridge_setup_command();
         Command::new("cmd")
-            .args(["/c", "start", "OpenCode bridge setup", "powershell", "-NoExit", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command.as_str()])
+            .args(["/c", "start", "Claude Workers setup", "powershell", "-NoExit", "-NoProfile", "-ExecutionPolicy", "Bypass", "-Command", command.as_str()])
             .spawn()
             .map(|_| "A terminal window is running the setup. When it finishes, press Check again.".to_string())
             .map_err(|e| format!("Could not open a terminal: {e}"))
@@ -559,15 +595,42 @@ fn main() {
             bridge_install
         ])
         .run(tauri::generate_context!())
-        .expect("error while running OpenCode Config Studio");
+        .expect("error while running Workers Studio");
 }
 
 #[cfg(test)]
 mod opencode_tests {
-    use super::{active_count, legacy_opencode_search, legacy_search_needed, openable, restart_with, wait_for_opencode};
+    use super::{active_count, legacy_opencode_search, legacy_search_needed, openable, registered_server, restart_with, unmigrated_in, wait_for_opencode};
     use std::path::{Path, PathBuf};
     use std::sync::mpsc;
     use std::time::Duration;
+
+    #[test]
+    fn the_server_is_found_under_its_name_of_4_0_0_only() {
+        let dir = std::env::temp_dir().join(format!("workers-studio-test-{}-registered", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("claude.json");
+        std::fs::write(&file, r#"{"mcpServers":{"opencode":{"args":["C:/old/server.mjs"]},"deepseek-flash":{"args":["C:/older/server.mjs"]}}}"#).unwrap();
+        assert_eq!(registered_server(&file), None);
+        std::fs::write(&file, r#"{"mcpServers":{"opencode":{"args":["C:/old/server.mjs"]},"workers":{"command":"node","args":["C:/new/server.mjs"]}}}"#).unwrap();
+        assert_eq!(registered_server(&file), Some(PathBuf::from("C:/new/server.mjs")));
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn settings_of_before_4_0_0_count_as_not_migrated_only_while_the_new_folder_is_missing() {
+        let home = std::env::temp_dir().join(format!("workers-studio-test-{}-unmigrated", std::process::id()));
+        let config = home.join(".config");
+        std::fs::create_dir_all(&config).unwrap();
+        assert_eq!(unmigrated_in(&home, false), None);
+        std::fs::create_dir_all(config.join("opencode-bridge")).unwrap();
+        assert_eq!(unmigrated_in(&home, false), Some(config.join("opencode-bridge")));
+        // WORKERS_HOME or WORKERS_FILE names another place: the default folders are not in play
+        assert_eq!(unmigrated_in(&home, true), None);
+        std::fs::create_dir_all(config.join("claude-workers")).unwrap();
+        assert_eq!(unmigrated_in(&home, false), None);
+        std::fs::remove_dir_all(&home).unwrap();
+    }
 
     #[test]
     fn only_a_plain_https_address_is_opened() {

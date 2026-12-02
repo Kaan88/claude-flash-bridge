@@ -1,13 +1,15 @@
 // Studio doesn't open either SQLite database. Use the trusted installed bridge helper:
 // it coordinates with running jobs and delegates login/logout and key storage to OpenCode.
-use super::{desktop_config, home, registered_server, studio_opencode_program};
+use super::{default_server, desktop_config, home, registered_server, settings_dir, studio_opencode_program, unmigrated, unmigrated_error};
 use serde_json::Value;
 use std::{fs, io::Write, path::PathBuf, process::{Command, Stdio}};
 
 fn helper() -> Result<Command, String> {
+    // The helper would make the new settings folder beside the one the setup has not moved yet.
+    if let Some(old) = unmigrated() { return Err(unmigrated_error(&old)); }
     let server = registered_server(&home().join(".claude.json"))
         .or_else(|| registered_server(&desktop_config()))
-        .unwrap_or_else(|| home().join(".claude/mcp-servers/opencode-agent/server.mjs"));
+        .unwrap_or_else(default_server);
     // A coordinator can stage sign-ins before installing the new bridge. This
     // override comes only from the launching process, never the WebView or contract.
     let script = std::env::var_os("STUDIO_WORKER_AUTH_HELPER").map(PathBuf::from)
@@ -15,10 +17,10 @@ fn helper() -> Result<Command, String> {
     if !script.is_absolute() || !script.is_file() {
         return Err("Install bridge 3.4.0 or newer to manage worker sign-ins.".into());
     }
-    let root = std::env::var_os("BRIDGE_JOB_HOME").map(PathBuf::from)
-        .unwrap_or_else(|| home().join(".config/opencode-bridge"));
+    // WORKERS_HOME, when set, reaches the helper with the rest of this process's environment.
+    let root = settings_dir();
     let mut cmd = Command::new("node");
-    cmd.arg(script).env("BRIDGE_JOB_HOME", &root);
+    cmd.arg(script);
     if let Some(exe) = studio_opencode_program() { cmd.env("OPENCODE_EXE", exe); }
     // Missing on a first install: the helper publishes it. Never run a command or
     // send a secret to an address supplied by the contract; the helper checks identity.
@@ -27,7 +29,7 @@ fn helper() -> Result<Command, String> {
         let err = || "Cannot read the worker service profile. Check the bridge installation.".to_string();
         let v: Value = serde_json::from_slice(&fs::read(contract).map_err(|_| err())?).map_err(|_| err())?;
         if v["version"] != 1 { return Err(err()); }
-        for (key, field) in [("OPENCODE_CONFIG_DIR", &v["sourceConfig"]), ("BRIDGE_JOB_CONFIG_DIR", &v["env"]["OPENCODE_CONFIG_DIR"]), ("BRIDGE_WORKERS_FILE", &v["workers"])] {
+        for (key, field) in [("OPENCODE_CONFIG_DIR", &v["sourceConfig"]), ("WORKERS_OPENCODE_CONFIG_DIR", &v["env"]["OPENCODE_CONFIG_DIR"]), ("WORKERS_FILE", &v["workers"])] {
             let path = field.as_str().ok_or_else(err)?;
             if !std::path::Path::new(path).is_absolute() { return Err(err()); }
             cmd.env(key, path);

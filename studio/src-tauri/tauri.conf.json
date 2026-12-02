@@ -1,9 +1,9 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
-  "productName": "OpenCode Config Studio",
-  "mainBinaryName": "OpenCodeConfigStudio",
+  "productName": "Workers Studio",
+  "mainBinaryName": "WorkersStudio",
   "version": "3.8.1",
-  "identifier": "app.opencode-config-studio",
+  "identifier": "app.workers-studio",
   "build": {
     "frontendDist": "../dist",
     "beforeBuildCommand": "npm run build:web"
