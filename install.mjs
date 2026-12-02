@@ -37,8 +37,16 @@ function findOpencode() {
   return null;
 }
 const opencode = findOpencode();
-// Off-PATH installs are handed to the server through OPENCODE_EXE.
-const onPath = opencode && (process.env.PATH || "").split(delimiter).some((d) => opencode.startsWith(d));
+// Off-PATH installs are handed to the server through OPENCODE_EXE. "On PATH" is what the server's own lookup
+// finds (job-service.mjs): a PATH folder or ~/.local/bin. An empty PATH entry (a trailing ";" is common on
+// Windows) is no folder, and a folder whose name only begins like another's is not that folder.
+function serverFinds() {
+  const exe = process.platform === "win32" ? "opencode.exe" : "opencode";
+  for (const dir of [...(process.env.PATH || "").split(delimiter), join(homedir(), ".local", "bin")].filter(Boolean))
+    for (const file of [join(dir, "node_modules", "@opencode", "cli", "bin", exe), join(dir, exe)]) if (existsSync(file)) return file;
+  return null;
+}
+const onPath = !!opencode && !process.env.OPENCODE_EXE && serverFinds() === opencode;
 // The job time limits are the server's own defaults (server.mjs); only a non-PATH opencode needs an env entry.
 const serverEnv = opencode && !onPath ? { OPENCODE_EXE: opencode } : {};
 opencode ? ok(`OpenCode: ${opencode}`) : warn("OpenCode executable not found; set OPENCODE_EXE=<full path to opencode.exe> and re-run");
@@ -111,13 +119,20 @@ editJson(ocConfig, (c) => {
 
 // 2. Claude Code CLI, user scope
 // registered as "opencode" (tools opencode_run / opencode_result / opencode_cancel); "deepseek-flash" is the old name
+// Without a shell where there is a choice: a folder name with a quote, a dollar sign or a backtick in it would
+// otherwise be read by the shell. On Windows `claude` may be a .cmd, which only a shell starts; a path there can
+// hold no quote.
+const claudeCli = (args, stdio) =>
+  process.platform === "win32"
+    ? execSync(`claude ${args.map((a) => (/^[\w./:=@-]+$/.test(a) ? a : `"${a}"`)).join(" ")}`, { stdio })
+    : execFileSync("claude", args, { stdio });
 for (const name of ["deepseek-flash", "opencode"])
   try {
-    execSync(`claude mcp remove --scope user ${name}`, { stdio: "ignore" });
+    claudeCli(["mcp", "remove", "--scope", "user", name], "ignore");
   } catch {}
 try {
-  const envArgs = Object.entries(serverEnv).map(([k, v]) => `-e "${k}=${v}" `).join("");
-  execSync(`claude mcp add --scope user ${envArgs}opencode -- "${node}" "${server}"`, { stdio: "inherit" });
+  const envArgs = Object.entries(serverEnv).flatMap(([k, v]) => ["-e", `${k}=${v}`]);
+  claudeCli(["mcp", "add", "--scope", "user", ...envArgs, "opencode", "--", node, server], "inherit");
   ok("Claude Code: opencode registered (user scope)");
 } catch {
   warn("Claude Code CLI not found or failed; run: claude mcp add --scope user opencode -- node " + server);
