@@ -199,6 +199,24 @@ export const CLAUDE_LONG_COMMANDS =
   "Do not poll it with sleep or start a second copy. Give the final report only when the work is done.";
 // What a read-only Claude job may do: read, search, look things up, and run read-only git commands.
 const CLAUDE_READ_TOOLS = ["Read", "Grep", "Glob", "WebFetch", "WebSearch", "Bash(git status*)", "Bash(git diff*)", "Bash(git log*)", "Bash(git show*)"];
+// What it may not, whatever else allows it. The allowed list alone is not the whole rule: the user's own settings
+// add their allow rules to it (an allowed Write wrote files in a read-only job), and `git diff --output=<file>`
+// writes a file through an allowed command. A deny rule wins over every allow rule. Both tried with Claude Code
+// 2.1.333 on 2026-12-02; redirecting a command's output to a file is refused by the don't-ask mode itself.
+export const CLAUDE_WRITE_TOOLS = ["Edit", "Write", "MultiEdit", "NotebookEdit", "Bash(git diff*--output*)", "Bash(git log*--output*)", "Bash(git show*--output*)"];
+// The command line of a Claude Code job (the prompt goes in on stdin): headless, JSON events, no MCP servers (so
+// a worker never starts this bridge again); edit jobs in auto mode (Claude's own safety check approves actions),
+// read-only jobs in don't-ask mode with the two lists above.
+export function claudeArgs({ allow_edits = false, model = "", effort = "", session = "", instructions = "" } = {}) {
+  const args = ["-p", "--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--permission-mode", allow_edits ? "auto" : "dontAsk"];
+  if (model) args.push("--model", String(model).slice(CLAUDE_PROVIDER.length + 1));
+  if (effort) args.push("--effort", effort);
+  if (session) args.push("--resume", session);
+  const note = [allow_edits ? CLAUDE_LONG_COMMANDS : "", instructions || ""].filter(Boolean).join("\n\n");
+  if (note) args.push("--append-system-prompt", note);
+  if (!allow_edits) args.push("--disallowedTools", ...CLAUDE_WRITE_TOOLS, "--allowedTools", ...CLAUDE_READ_TOOLS); // variadic: keep them last
+  return args;
+}
 // Which Claude account a Claude Code worker runs on, for someone with several (workers.json: "claudeAccounts", the
 // accounts' config folders with the standard one first, and "claudeWorkersUse": "same", "other" or one of the
 // folders). The answer is the folder to pass as CLAUDE_CONFIG_DIR; "" means the standard login (~/.claude).
@@ -1851,15 +1869,7 @@ function runClient(job, { prompt, directory, files = [], allow_edits = false, ag
       for (const f of images) args.push("-i", f); // variadic: keep them last
     } else if (claude) {
       exe = CLAUDE_EXE;
-      // headless, JSON events, no MCP servers (so a worker never starts this bridge again);
-      // edit jobs use auto mode (Claude's own safety check approves actions), read-only jobs don't-ask mode
-      args = ["-p", "--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--permission-mode", allow_edits ? "auto" : "dontAsk"];
-      if (model) args.push("--model", String(model).slice(CLAUDE_PROVIDER.length + 1));
-      if (effort) args.push("--effort", effort);
-      if (session) args.push("--resume", session);
-      const note = [allow_edits ? CLAUDE_LONG_COMMANDS : "", worker?.instructions || ""].filter(Boolean).join("\n\n");
-      if (note) args.push("--append-system-prompt", note);
-      if (!allow_edits) args.push("--allowedTools", ...CLAUDE_READ_TOOLS); // variadic: keep it last
+      args = claudeArgs({ allow_edits, model, effort, session, instructions: worker?.instructions });
       if (files.length) prompt = `${prompt}\n\nFiles to read first:\n${files.join("\n")}`;
     } else {
       if (isAbsolute(OPENCODE_EXE) && !existsSync(OPENCODE_EXE)) {

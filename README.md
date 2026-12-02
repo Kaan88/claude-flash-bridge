@@ -255,8 +255,12 @@ A worker with `runs: "claude"` runs Claude Code's own CLI (`claude -p`) through 
 
 - It runs on your Claude plan with Claude Code's full toolset and your CLAUDE.md files, but loads no MCP servers
   (`--strict-mcp-config`), so a worker can't start this bridge again.
-- Read-only jobs run in "don't ask" mode, allowed only to read, search, fetch web pages and run git status/diff/log/show;
-  anything else is denied. Edit jobs run in Claude's `auto` permission mode, where Claude's own safety check approves actions.
+- Read-only jobs run in "don't ask" mode, allowed to read, search, fetch web pages and run git status/diff/log/show.
+  Since **3.8.1** the tools that write files (Edit, Write, NotebookEdit) and `git diff/log/show --output=<file>` are
+  denied outright, whatever your own Claude Code settings allow: before, an allow rule of yours for Write applied
+  to read-only jobs too, and `git diff --output` wrote a file. What your settings allow beyond that (say
+  `Bash(npm test*)`) still runs in a read-only job; anything else is denied. Edit jobs run in Claude's `auto`
+  permission mode, where Claude's own safety check approves actions.
 - On an edit job the worker is told (appended to its system prompt, before the worker's own `instructions`) to start a
   command that may take over 10 minutes with `run_in_background` and a long enough timeout: Claude Code moves a
   foreground call to the background after 10 minutes and stops it there later, which lost cold builds.

@@ -766,6 +766,22 @@ await test("a state folder deleted under a running server is made again: the nex
 });
 cx.stop();
 
+await test("a read-only Claude Code job is denied the tools that write, whatever the user's own settings allow", () => {
+  // Tried with Claude Code 2.1.333: with the allowed list alone, a Write the user's settings allow wrote a file
+  // and `git diff --no-index --output=x a b` wrote one too; with the denied list both are refused.
+  const ro = bridge.claudeArgs({ model: "claude-code/sonnet", effort: "low", instructions: "Report bugs only." }).join(" ");
+  assert.equal(
+    ro,
+    "-p --output-format stream-json --verbose --strict-mcp-config --permission-mode dontAsk --model sonnet --effort low --append-system-prompt Report bugs only. " +
+      "--disallowedTools Edit Write MultiEdit NotebookEdit Bash(git diff*--output*) Bash(git log*--output*) Bash(git show*--output*) " +
+      "--allowedTools Read Grep Glob WebFetch WebSearch Bash(git status*) Bash(git diff*) Bash(git log*) Bash(git show*)",
+  );
+  // an edit job: auto mode, nothing denied, and a session is resumed
+  const edit = bridge.claudeArgs({ allow_edits: true, model: "claude-code/opus", session: "0b7e0000-0000-4000-8000-000000000000" });
+  assert.deepEqual(edit.slice(0, 11), ["-p", "--output-format", "stream-json", "--verbose", "--strict-mcp-config", "--permission-mode", "auto", "--model", "opus", "--resume", "0b7e0000-0000-4000-8000-000000000000"]);
+  assert.deepEqual(edit.slice(11), ["--append-system-prompt", bridge.CLAUDE_LONG_COMMANDS]);
+});
+
 await test("without OPENCODE_TASKS the newer protocol is unknown, so a client falls back to initialize", async () => {
   const off = new Server("state-tasks-off");
   const r = await off.rpc("server/discover", { _meta: { "io.modelcontextprotocol/protocolVersion": "2026-07-28", "io.modelcontextprotocol/clientCapabilities": {} } });
