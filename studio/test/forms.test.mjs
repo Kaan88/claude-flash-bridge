@@ -1,7 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { makeValidator, reasoningOf, setReasoning, setVision, hasVision, setPath, parseTokens, formatTokens, parseRef, formatRef, newBackend, freeId, localTwin, isReadOnly, setReadOnly, editPolicy, setEditPolicy, checkWorkers, switchWorkerRuns, workerBill, workerKind, effortsOf, STARTER_WORKERS, migrateWorkers, workersOfAgent, contextState, setContextMode, skipsMagic, setSkipMagic, MAGIC_SKIP } from "../src/core.js";
+import { makeValidator, reasoningOf, setReasoning, setVision, hasVision, setPath, parseTokens, formatTokens, parseRef, formatRef, newBackend, freeId, localTwin, isReadOnly, setReadOnly, editPolicy, setEditPolicy, checkWorkers, workersFile, switchWorkerRuns, workerBill, workerKind, effortsOf, STARTER_WORKERS, migrateWorkers, workersOfAgent, contextState, setContextMode, skipsMagic, setSkipMagic, MAGIC_SKIP } from "../src/core.js";
 
 const check = makeValidator(JSON.parse(readFileSync(new URL("../src/schema.json", import.meta.url))), JSON.parse(readFileSync(new URL("../src/model-schema.json", import.meta.url))));
 const wrap = (m) => ({ providers: { p: { ...newBackend({ name: "P", url: "http://127.0.0.1:1/v1" }), models: { m } } } });
@@ -86,6 +86,17 @@ test("workers: names, what runs them, models and efforts are checked; starters a
   assert.throws(() => checkWorkers({ workers: { x: { runs: "opencode" } } }), /agent/);
   assert.throws(() => checkWorkers({ workers: { x: { runs: "opencode", agent: "a", model: "no-slash" } } }), /provider\/id/);
   assert.throws(() => checkWorkers({ default: "gone", workers: {} }), /default worker/);
+  assert.throws(() => checkWorkers({ workers: { x: null } }), /what runs it/, "a worker that is no object is named, not crashed on");
+  assert.throws(() => checkWorkers({ workers: { x: "claude" } }), /what runs it/);
+});
+
+test("workers: a file that holds no worker list is refused with what is wrong, not with a program error", () => {
+  assert.deepEqual(workersFile({}), { workers: {} });
+  assert.deepEqual(workersFile({ default: "a", workers: { a: { runs: "codex" } } }), { default: "a", workers: { a: { runs: "codex" } } });
+  for (const bad of [null, [], "text", 5]) assert.throws(() => workersFile(bad, "w.json"), /w\.json does not hold a worker list/);
+  assert.throws(() => workersFile({ workers: [] }, "w.json"), /"workers" must be an object/);
+  assert.throws(() => workersFile({ workers: "x" }, "w.json"), /"workers" must be an object/);
+  assert.throws(() => workersFile({ workers: { a: null } }, "w.json"), /worker "a" is not an object/);
 });
 
 test("workers: a Codex worker needs no model, takes Codex's efforts, and keeps its instructions when it becomes a Claude one", () => {

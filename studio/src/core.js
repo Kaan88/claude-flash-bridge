@@ -342,10 +342,22 @@ export const WORKER_RUNS = [
   { value: "opencode", label: "An OpenCode agent" },
 ];
 export const effortsOf = (w) => (w?.runs === "codex" ? CODEX_EFFORTS : WORKER_EFFORTS);
+// A workers file as read from disk, or an error that says what is wrong with it. A file edited by hand can hold
+// anything that is JSON (null, a list, a worker that is a string): the pages would fail on it with a message
+// about the program, not about the file.
+const isObject = (v) => !!v && typeof v === "object" && !Array.isArray(v);
+export function workersFile(value, path = "The workers file") {
+  if (!isObject(value)) throw Error(`${path} does not hold a worker list (an object with "workers"). Fix or delete it, then reload.`);
+  if (value.workers !== undefined && !isObject(value.workers)) throw Error(`${path}: "workers" must be an object of named workers. Fix or delete the file, then reload.`);
+  for (const [name, w] of Object.entries(value.workers || {})) if (!isObject(w)) throw Error(`${path}: worker "${name}" is not an object. Fix or delete the file, then reload.`);
+  value.workers ??= {};
+  return value;
+}
 export function checkWorkers(file) {
   const list = file?.workers || {};
   for (const [name, w] of Object.entries(list)) {
     if (!WORKER_NAME.test(name)) throw Error(`Worker "${name}": use letters, numbers, dots, dashes or underscores for the name.`);
+    if (!isObject(w)) throw Error(`Worker "${name}": choose what runs it: Claude Code, the Codex CLI or an OpenCode agent.`);
     if (w.runs === "claude") {
       if (!WORKER_MODELS.some((m) => m.value === w.model)) throw Error(`Worker "${name}": pick a Claude model.`);
       if (w.effort && !WORKER_EFFORTS.includes(w.effort)) throw Error(`Worker "${name}": unknown effort "${w.effort}".`);

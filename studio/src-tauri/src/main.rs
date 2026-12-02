@@ -387,10 +387,19 @@ fn schema_cache_save(app: tauri::AppHandle, schema: String, model_schema: String
     fs::write(d.join("model-schema.json"), model_schema).map_err(|e| e.to_string())
 }
 
+// What may be handed to the system's opener: an https address and nothing a shell or the opener could read as
+// more than that (no spaces, quotes, control characters or backslashes, a host that starts with a letter or digit).
+fn openable(url: &str) -> bool {
+    let Some(rest) = url.strip_prefix("https://") else { return false };
+    url.len() <= 2000
+        && rest.as_bytes().first().is_some_and(u8::is_ascii_alphanumeric)
+        && url.bytes().all(|b| b.is_ascii_graphic() && !b"\"'`\\<>^|{}".contains(&b))
+}
+
 // Opens documentation links in the default browser (https only).
 #[tauri::command]
 fn open_url(url: String) -> Result<(), String> {
-    if !url.starts_with("https://") {
+    if !openable(&url) {
         return Err("Only https links can be opened.".into());
     }
     #[cfg(windows)]
@@ -555,10 +564,30 @@ fn main() {
 
 #[cfg(test)]
 mod opencode_tests {
-    use super::{active_count, legacy_opencode_search, legacy_search_needed, restart_with, wait_for_opencode};
+    use super::{active_count, legacy_opencode_search, legacy_search_needed, openable, restart_with, wait_for_opencode};
     use std::path::{Path, PathBuf};
     use std::sync::mpsc;
     use std::time::Duration;
+
+    #[test]
+    fn only_a_plain_https_address_is_opened() {
+        assert!(openable("https://opencode.ai/v2/docs/models"));
+        assert!(openable("https://example.com/a?b=c&d=%20e#f"));
+        for bad in [
+            "http://opencode.ai",
+            "file:///C:/Windows/System32/calc.exe",
+            "https://",
+            "https:// example.com",
+            "https://example.com/a b",
+            "https://example.com/\" & calc",
+            "https://example.com/\n",
+            "https://-option",
+            "https://example.com\\..\\x",
+            "C:\\Windows\\System32\\calc.exe",
+        ] {
+            assert!(!openable(bad), "{bad}");
+        }
+    }
 
     #[test]
     fn the_active_sessions_are_counted_and_anything_else_is_unknown() {

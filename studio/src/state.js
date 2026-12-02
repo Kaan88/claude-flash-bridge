@@ -1,5 +1,5 @@
 // App state: the draft config, file revision, schema, OpenCode's live model catalog, and save/load.
-import { checkWorkers, decode, isFreeModel, isLocalUrl, makeValidator, mergeText, migrateWorkers } from "./core.js";
+import { checkWorkers, decode, isFreeModel, isLocalUrl, makeValidator, mergeText, migrateWorkers, workersFile } from "./core.js";
 
 export const invoke = (cmd, args) => window.__TAURI__.core.invoke(cmd, args);
 
@@ -70,7 +70,16 @@ export async function loadFile() {
   };
   // no list yet: show what the bridge uses meanwhile (the default agent and the earlier Claude workers file)
   S.workersImported = !w.exists;
-  S.workers = w.exists ? parse(w) : migrateWorkers(parse(await invoke("config_read", { file: "workers_legacy" })), S.config.agents || {});
+  // the earlier file is only a starting point: one that holds no list starts an empty one
+  const legacy = async () => {
+    const f = await invoke("config_read", { file: "workers_legacy" });
+    try {
+      return workersFile(parse(f), f.path);
+    } catch {
+      return { workers: {} };
+    }
+  };
+  S.workers = w.exists ? workersFile(parse(w), w.path) : migrateWorkers(await legacy(), S.config.agents || {});
   S.workers.workers ??= {};
   S.workersRev = w.revision;
   S.workersPath = w.path;
