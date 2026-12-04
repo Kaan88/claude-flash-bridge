@@ -19,14 +19,13 @@ The **Model Gateway** desktop app for Windows, from the [model-gateway](https://
 repository, edits all of it: OpenCode's models and agents, the worker list and worker sign-ins, and it installs and
 updates this bridge. Its other half runs a model gateway on a Linux server, and it can add the gateway's models to
 OpenCode and offer them as workers. Install it with `model-gateway-setup-<version>.exe`, which that repository's
-`packaging/inno/build.ps1` builds. It replaces Workers Studio, the Tauri app in `studio/`, which is retired.
+`packaging/inno/build.ps1` builds. It replaced Workers Studio, the Tauri app that was in `studio/`.
 
 ## What is where
 
 | Path | What |
 |---|---|
 | the repository root | The bridge: `server.mjs` and its helpers, the setup scripts, `test/`. An installed bridge is a copy or clone of this repository; only the root files run. |
-| `studio/` | Workers Studio, the retired desktop app (Tauri), replaced by the Model Gateway app. |
 
 ## Tools
 
