@@ -66,7 +66,7 @@ const DEFAULT_AGENT = process.env.WORKERS_OPENCODE_AGENT || "deepseek-flash";
 // ---- workers: the one list of what a caller may run ----
 // A caller (Claude) sees and can run only the workers the user set up, each picked by name with `worker`. A worker
 // runs an OpenCode agent, Claude Code itself, or the Codex CLI ({ "runs": "codex", "model": "gpt-6.2-sol" }). The list is ~/.config/claude-workers/workers.json
-// (WORKERS_FILE), edited on Workers Studio's Workers page:
+// (WORKERS_FILE), edited on the Model Gateway app's Workers page:
 // { "default": "deepseek-flash", "workers": {
 //     "deepseek-flash": { "runs": "opencode", "agent": "deepseek-flash", "effort": "high", "description": "…" },
 //     "cc-reviewer":    { "runs": "claude", "model": "opus", "effort": "high", "readOnly": true, "instructions": "…" } } }
@@ -1098,7 +1098,7 @@ function previousSession(session, exclude) {
 // is the only way in.
 function useWorker(a) {
   const { list, def } = workerSet();
-  const offer = `Workers: ${Object.keys(list).join(", ") || "(none set up; add one in Workers Studio)"}`;
+  const offer = `Workers: ${Object.keys(list).join(", ") || "(none set up; add one in the Model Gateway app)"}`;
   let name = a.worker;
   if (name !== undefined && !list[name]) return `unknown worker "${name}". ${offer}`;
   if (name === undefined && a.agent && list[a.agent]) name = a.agent;
@@ -1684,7 +1684,7 @@ async function missingSignIn(svc, model, cwd) {
   // still needs an actionable error when its provider is absent from that list.
   if (status !== "Missing" && status !== "Sign in again" && (svc || available.get(provider) === true || rows.some(r => r.id === provider))) return "";
   const helper = fileURLToPath(new URL("./bridge-auth.mjs", import.meta.url));
-  return `Worker provider "${provider}" ${status === "Sign in again" ? "needs a fresh sign-in" : "has no sign-in"}. Sign in for workers in Workers Studio › Workers, or run: node "${helper}" login ${provider}`;
+  return `Worker provider "${provider}" ${status === "Sign in again" ? "needs a fresh sign-in" : "has no sign-in"}. Sign in for workers in Model Gateway › Workers, or run: node "${helper}" login ${provider}`;
 }
 
 // Asks the service to interrupt the session's run (`session.interrupt`), then looks whether it went idle.

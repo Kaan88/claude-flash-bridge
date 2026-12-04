@@ -1,4 +1,8 @@
-# Workers Studio
+# Workers Studio (retired)
+
+**Retired.** The Model Gateway desktop app from [model-gateway](https://github.com/Kaan88/model-gateway) replaces
+Workers Studio: it has the same pages (Models & providers, Agents, Configuration, Workers, Bridge) and the same
+config handling, ported to native Rust, beside the gateway's own pages. This folder stays for reference.
 
 The desktop app of this repository (it was OpenCode Config Studio, in a repository of its own, until the two were
 joined; its executable and package took the name Workers Studio in 4.0.0). It edits the list of workers Claude Code can hand work to through the [bridge](../README.md), installs and

@@ -15,16 +15,18 @@ Claude plans and reviews; the workers do the hands-on work.
 | **Workers** | The list of what Claude may run, in `~/.config/claude-workers/workers.json`. Each worker runs one OpenCode agent, Claude Code itself, or the Codex CLI. |
 | **The bridge** | This server, registered in Claude as `workers`. Claude asks it for a worker by name. Anything that is not on the list is refused: no other OpenCode agent or model can be reached. |
 
-[Workers Studio](studio/README.md), the desktop app in this repository's `studio/` folder (it was OpenCode Config
-Studio, in a repository of its own), edits all of it: OpenCode's models and
-agents, the worker list, and it installs and updates this bridge.
+The **Model Gateway** desktop app for Windows, from the [model-gateway](https://github.com/Kaan88/model-gateway)
+repository, edits all of it: OpenCode's models and agents, the worker list and worker sign-ins, and it installs and
+updates this bridge. Its other half runs a model gateway on a Linux server, and it can add the gateway's models to
+OpenCode and offer them as workers. Install it with `model-gateway-setup-<version>.exe`, which that repository's
+`packaging/inno/build.ps1` builds. It replaces Workers Studio, the Tauri app in `studio/`, which is retired.
 
 ## What is where
 
 | Path | What |
 |---|---|
 | the repository root | The bridge: `server.mjs` and its helpers, the setup scripts, `test/`. An installed bridge is a copy or clone of this repository; only the root files run. |
-| `studio/` | Workers Studio, the desktop app (Tauri). Built separately; see its README. |
+| `studio/` | Workers Studio, the retired desktop app (Tauri), replaced by the Model Gateway app. |
 
 ## Tools
 
@@ -124,7 +126,7 @@ bridge no longer needs to wake it in worker mode.
 
 ### Signing in for workers
 
-Open **Workers Studio › Workers › Worker sign-ins** and click **Check sign-ins**. Choose **Enter API key** for DeepSeek, or **Sign in**
+Open **Model Gateway › Workers › Worker sign-ins** and click **Check sign-ins**. Choose **Enter API key** for DeepSeek, or **Sign in**
 for OpenAI and finish OpenCode's browser flow. Click **Check sign-ins** afterwards. This list reflects saved
 workers; Claude Code workers use their existing Claude accounts. Missing worker credentials are reported before
 the model is called. In a terminal, from the bridge installation directory:
@@ -136,7 +138,7 @@ node bridge-auth.mjs login openai
 node bridge-auth.mjs logout openai
 ```
 
-These run OpenCode's own `auth` commands. Type keys only in the prompt or Studio's password field. OpenCode v2.4.1
+These run OpenCode's own `auth` commands. Type keys only in the prompt or the app's password field. OpenCode v2.4.1
 stores saved credentials in its SQLite database alongside sessions. A separate database is essential: a managed
 service tries to recover unfinished work from its entire DB at startup. Worker history and stored credentials
 therefore belong only to workers. No personal credential rows are copied. Changing modes does not migrate old
@@ -149,7 +151,7 @@ It examines up to the oldest 100 archived sessions, removing only childless sess
 more than 30 days ago. Removed sessions can't be continued. SQLite can reuse freed pages; the file need not shrink.
 This is separate from `WORKERS_KEEP_DAYS`, which cleans bridge logs.
 
-### Worker service contract (Studio, Claude Switch and other clients)
+### Worker service contract (Model Gateway, Claude Switch and other clients)
 
 The bridge atomically publishes `~/.config/claude-workers/job-service.json` on first use. `WORKERS_HOME`
 overrides its parent. Contract **version 1** has these fields:
@@ -363,7 +365,7 @@ Needs Node 18+, OpenCode (worker service verified with v2.4.1), and Claude Code 
    - adds the `deepseek-flash` agent (asks before edits and shell commands) to `~/.config/opencode/opencode.json` and removes the old `deepseek-flash-ro`,
    - sets `MCP_TOOL_TIMEOUT=1800000` in `~/.claude/settings.json` (a safety net),
    - backs up every registration/config file it changes (`.bak-<time>`; a file that is already as it should be is not written) and checks for PONG if DeepSeek is signed in.
-   Sign in in Studio › Workers or run `node bridge-auth.mjs login deepseek` from the install folder.
+   Sign in in Model Gateway › Workers or run `node bridge-auth.mjs login deepseek` from the install folder.
 4. Restart Claude Code / the desktop app.
 
 ## Updating sessions that are already open
@@ -481,12 +483,12 @@ with `WORKERS_OPENCODE_`. The old names are not read any more.
 These keep their names, because they are OpenCode's, Claude Code's or Codex's own, or only say where one of those
 is: `OPENCODE_EXE`, `OPENCODE_CONFIG_DIR`, `OPENCODE_DB`, `OPENCODE_PASSWORD`, `OPENCODE_SERVER_PASSWORD`,
 `OPENCODE_SERVICE_FILE` (where OpenCode's own service keeps its registration), `XDG_CONFIG_HOME`,
-`XDG_STATE_HOME`, `XDG_DATA_HOME`, `CLAUDE_EXE`, `CLAUDE_CONFIG_DIR`, `CODEX_EXE`, `CODEX_HOME`; and Studio's
+`XDG_STATE_HOME`, `XDG_DATA_HOME`, `CLAUDE_EXE`, `CLAUDE_CONFIG_DIR`, `CODEX_EXE`, `CODEX_HOME`; and the desktop app's
 `OPENCODE_GUI_CONFIG` and `STUDIO_WORKER_AUTH_HELPER`. New: `WORKERS_MIGRATE_FORCE` (below).
 
 ### What the setup moves
 
-`install.mjs`, which the setup scripts and Studio's install button run, migrates an installation from before 4.0.0
+`install.mjs`, which the setup scripts and the Model Gateway app's Bridge page run, migrates an installation from before 4.0.0
 before it does anything else. It can be run again: what is already moved is left as it is, and a file is written
 only when its content changes.
 
@@ -519,7 +521,7 @@ only when its content changes.
 
 A 4.0.0 server on an installation that was not migrated (the old settings folder is there, the new one is not)
 reads nothing from the old folder: `list` says that the setup has to run, and `run` is refused with the same words.
-Workers Studio says so on its Bridge page and saves no worker list until then.
+The Model Gateway app says so on its Bridge page and saves no worker list until then.
 
 Not moved: the job records in `<tmp>/opencode-agent` (a continued `session` is no longer led back to the worker
 that started it: name the worker), and Studio's window state, which belonged to the old app identifier.

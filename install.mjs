@@ -181,7 +181,7 @@ try {
       execFileSync(opencode, ["models",...target], { ...opts, timeout:20000, encoding:"utf8" }).split(/\r?\n/).includes("deepseek/deepseek-flash");
     if (!signed() && process.argv.includes("--signin"))
       execFileSync(opencode, ["auth","login","deepseek",...target], { ...opts, stdio:"inherit" });
-    if (!signed()) return warn(personal ? "Sign in with opencode auth login deepseek." : "Sign in for DeepSeek in Workers Studio › Workers, or run node bridge-auth.mjs login deepseek.");
+    if (!signed()) return warn(personal ? "Sign in with opencode auth login deepseek." : "Sign in for DeepSeek in Model Gateway › Workers, or run node bridge-auth.mjs login deepseek.");
     const out = execFileSync(opencode, ["run","--agent","deepseek-flash","--archived",...target,"Reply with exactly: PONG"],
       { ...opts, input:"", encoding:"utf8", timeout:120000 });
     out.includes("PONG") ? ok("OpenCode + DeepSeek reply: PONG") : warn("OpenCode did not reply PONG.");
