@@ -1931,14 +1931,21 @@ function runClient(job, { prompt, directory, files = [], allow_edits = false, ag
       // more (the network, another folder) is put to Codex's automatic reviewer, since nobody is there to ask.
       args = ["exec", ...(session ? ["resume", session] : []), "-", "--json", "--skip-git-repo-check"];
       const set = (k, v) => args.push("-c", `${k}=${JSON.stringify(v)}`);
+      // Codex's read-only sandbox has no network setting. A worker with "network": true runs its read-only jobs
+      // in the write sandbox with network (the READ-ONLY prefix still tells it not to change files), so gh, git fetch and web lookups work.
+      const net = allow_edits || worker?.network === true;
       if (allow_edits) {
         set("sandbox_mode", "workspace-write");
         set("approval_policy", "on-request");
         set("approvals_reviewer", "auto_review");
+      } else if (net) {
+        set("sandbox_mode", "workspace-write");
+        set("approval_policy", "never");
       } else {
         set("sandbox_mode", "read-only");
         set("approval_policy", "never");
       }
+      if (net) set("sandbox_workspace_write.network_access", true);
       if (codexModel(model)) args.push("-m", codexModel(model));
       if (effort) set("model_reasoning_effort", effort);
       const images = files.filter((f) => IMAGE_FILE.test(f));

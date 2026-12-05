@@ -58,6 +58,7 @@ Claude sees them as `mcp__workers__run`, `mcp__workers__result`, `mcp__workers__
 - `runs: "claude"` runs Claude Code's own CLI: `model` is fable, opus, sonnet or haiku, `effort` the usual level,
   `instructions` are appended to its system prompt.
 - `runs: "codex"` runs OpenAI's Codex CLI: see "Codex workers".
+- `network: true` on a Codex worker lets its read-only jobs use the network (`gh`, `git fetch`, the web). Codex's read-only sandbox has no network, so those jobs run in its write sandbox instead, told not to change files. Edit jobs always have the network.
 - `readOnly` workers are refused for edit jobs, `disabled: true` hides one, `description` is what Claude reads when
   it chooses. `default` runs when a call names no worker; without it, the first OpenCode worker does.
 

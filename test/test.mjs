@@ -712,7 +712,7 @@ await test("a Codex worker is listed, runs `codex exec` with its model and effor
   const call = codexCalls().at(-1);
   assert.deepEqual(call.argv.slice(0, 4), ["exec", "-", "--json", "--skip-git-repo-check"]);
   const flags = call.argv.join(" ");
-  assert.ok(flags.endsWith(` -c sandbox_mode="workspace-write" -c approval_policy="on-request" -c approvals_reviewer="auto_review" -m gpt-test -c model_reasoning_effort="high" -i ${ref}`), flags);
+  assert.ok(flags.endsWith(` -c sandbox_mode="workspace-write" -c approval_policy="on-request" -c approvals_reviewer="auto_review" -c sandbox_workspace_write.network_access=true -m gpt-test -c model_reasoning_effort="high" -i ${ref}`), flags);
   assert.equal(call.prompt, `Be brief.\n\nFAKE:image draw it\n\nFiles to read first:\n${spec}`);
   assert.deepEqual(call.claude, [], "the host session's CLAUDE_* variables and the keys of other providers are not passed on");
   assert.match(call.mark, /^job_[a-z0-9]+_\d+$/, "the worker's process carries the mark of its job");
