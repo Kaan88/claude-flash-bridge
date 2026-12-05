@@ -10,7 +10,7 @@
 // The models, their real effort levels (OpenCode "variants") and the agents are read from OpenCode when the
 // server starts (`opencode api model.list` / `agent.list`), cached per project folder, and written compactly
 // into the tool description; Claude is told (tools/list_changed) when a refresh changes them.
-import { execFile, spawn } from "node:child_process";
+import { execFile, execFileSync, spawn } from "node:child_process";
 import { createHash, randomBytes } from "node:crypto";
 import { chmodSync, createWriteStream, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, statSync, unlinkSync, utimesSync, watchFile, writeFileSync } from "node:fs";
 import * as profile from "./job-service.mjs";
@@ -186,6 +186,10 @@ function codexEnv(cwd) {
   delete env.OPENCODE_SERVER_PASSWORD;
   for (const k of Object.keys(env)) if (/^(CLAUDE|ANTHROPIC_|WORKERS_PROVIDER_)/i.test(k)) delete env[k];
   return env;
+}
+// gh's token for Codex jobs that may use the network ("" when gh is missing or signed out).
+function ghToken() {
+  try { return execFileSync("gh", ["auth", "token"], { encoding: "utf8", windowsHide: true, timeout: 10000, stdio: ["ignore", "pipe", "ignore"] }).trim(); } catch { return ""; }
 }
 // What a read-only job is told. A Codex worker's image tool saves under Codex's own folder, which is not the task's.
 const READ_ONLY_NOTE = "READ-ONLY TASK: do not create, modify or delete any files and do not run state-changing commands.";
@@ -1923,6 +1927,7 @@ function runClient(job, { prompt, directory, files = [], allow_edits = false, ag
     }
     let exe = OPENCODE_EXE;
     let args;
+    let netEnv = {};
     let ocArgs;
     if (codex) {
       exe = CODEX_EXE;
@@ -1945,7 +1950,16 @@ function runClient(job, { prompt, directory, files = [], allow_edits = false, ag
         set("sandbox_mode", "read-only");
         set("approval_policy", "never");
       }
-      if (net) set("sandbox_workspace_write.network_access", true);
+      if (net) {
+        set("sandbox_workspace_write.network_access", true);
+        // Codex's Windows sandbox runs commands as its own user, which sees neither the gh sign-in nor Windows'
+        // certificate store: hand over gh's token and point git at OpenSSL and gh for credentials. Codex drops
+        // variables named *TOKEN* by default, so that filter is turned off for these jobs.
+        const token = ghToken();
+        if (token) netEnv = { GH_TOKEN: token, GIT_CONFIG_COUNT: "2", GIT_CONFIG_KEY_0: "http.sslBackend", GIT_CONFIG_VALUE_0: "openssl",
+          GIT_CONFIG_KEY_1: "credential.https://github.com.helper", GIT_CONFIG_VALUE_1: "!gh auth git-credential" };
+        set("shell_environment_policy.ignore_default_excludes", true);
+      }
       if (codexModel(model)) args.push("-m", codexModel(model));
       if (effort) set("model_reasoning_effort", effort);
       const images = files.filter((f) => IMAGE_FILE.test(f));
@@ -2018,7 +2032,7 @@ function runClient(job, { prompt, directory, files = [], allow_edits = false, ag
         cwd,
         // OpenCode takes its working folder from PWD when set, and an inherited PWD is this server's folder.
         // The mark tells a copy of this bridge started under the worker what it is (see `workerAbove`).
-        env: { ...(codex ? codexEnv(cwd) : claude ? claudeEnv(cwd) : lease ? profile.environment(lease.svc, cwd) : { ...process.env, PWD: cwd }), [WORKER_ENV]: s.id },
+        env: { ...(codex ? { ...codexEnv(cwd), ...netEnv } : claude ? claudeEnv(cwd) : lease ? profile.environment(lease.svc, cwd) : { ...process.env, PWD: cwd }), [WORKER_ENV]: s.id },
         stdio: ["pipe", "pipe", "pipe"],
         windowsHide: true,
         detached: process.platform !== "win32",
