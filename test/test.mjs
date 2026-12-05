@@ -686,6 +686,7 @@ writeFileSync(
       flash: { runs: "opencode", agent: "deepseek-flash" },
       cx: { runs: "codex", model: "gpt-test", effort: "high", instructions: "Be brief.", description: "Codex worker." },
       cxro: { runs: "codex", readOnly: true },
+      cxnet: { runs: "codex", network: true },
       early: { runs: "codex", model: "exit-early" },
       garbage: { runs: "codex", model: "garbage" },
       cc: { runs: "claude", model: "sonnet" },
@@ -716,6 +717,12 @@ await test("a Codex worker is listed, runs `codex exec` with its model and effor
   assert.equal(call.prompt, `Be brief.\n\nFAKE:image draw it\n\nFiles to read first:\n${spec}`);
   assert.deepEqual(call.claude, [], "the host session's CLAUDE_* variables and the keys of other providers are not passed on");
   assert.match(call.mark, /^job_[a-z0-9]+_\d+$/, "the worker's process carries the mark of its job");
+});
+await test("a Codex worker with network: true runs its read-only jobs in the write sandbox with the network", async () => {
+  await cx.result(await cx.run({ prompt: "look", worker: "cxnet" }));
+  const call = codexCalls().at(-1);
+  assert.match(call.argv.join(" "), /^exec - --json --skip-git-repo-check -c sandbox_mode="workspace-write" -c approval_policy="never" -c sandbox_workspace_write.network_access=true$/);
+  assert.match(call.prompt, /^READ-ONLY TASK: /);
 });
 await test("a read-only Codex job gets the read-only sandbox, and its session goes back to Codex with `exec resume`", async () => {
   const r = await cx.result(await cx.run({ prompt: "look", worker: "cxro" }));

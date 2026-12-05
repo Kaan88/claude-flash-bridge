@@ -95,7 +95,7 @@ export function readWorker(name, w, legacy = false) {
     return { ...base, model: CLAUDE_ALIASES.includes(w.model) ? w.model : "sonnet", effort: CLAUDE_EFFORTS.includes(w.effort) ? w.effort : "", instructions: String(w.instructions || "") };
   // no `model`: the one Codex's own config names
   if (runs === "codex")
-    return { ...base, model: typeof w.model === "string" && CODEX_MODEL.test(w.model) ? w.model : "", effort: CODEX_EFFORTS.includes(w.effort) ? w.effort : "", instructions: String(w.instructions || "") };
+    return { ...base, model: typeof w.model === "string" && CODEX_MODEL.test(w.model) ? w.model : "", effort: CODEX_EFFORTS.includes(w.effort) ? w.effort : "", instructions: String(w.instructions || ""), network: w.network === true };
   if (runs !== "opencode" || typeof w.agent !== "string" || !w.agent) return null;
   return { ...base, agent: w.agent, model: typeof w.model === "string" ? w.model.replace(/#.*$/, "") : "", effort: typeof w.effort === "string" ? w.effort : "" };
 }
