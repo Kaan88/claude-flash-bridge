@@ -699,8 +699,8 @@ const codexCalls = () => readFileSync(join(fakeDir, "codex.log"), "utf8").trim()
 await test("a Codex worker is listed, runs `codex exec` with its model and effort, and reports the images it generated", async () => {
   await cx.start("claude-code");
   const props = (await cx.rpc("tools/list", {})).result.tools[0].inputSchema.properties;
-  assert.match(props.worker.description, /^cx \(Codex CLI on gpt-test, not the Claude plan, can generate images, effort high\): Codex worker\.$/m);
-  assert.match(props.worker.description, /^cxro \(Codex CLI, not the Claude plan, can generate images, read-only\)$/m);
+  assert.match(props.worker.description, /^cx \(Codex CLI on gpt-test, not the Claude plan, can generate images, effort high, can use the network and the user's GitHub sign-in \(push, post\) in edit jobs: say in the task when it must not\): Codex worker\.$/m);
+  assert.match(props.worker.description, /^cxro \(Codex CLI, not the Claude plan, can generate images, read-only, can use the network and the user's GitHub sign-in \(push, post\) in edit jobs: say in the task when it must not\)$/m);
   assert.ok(props.effort.enum.includes("ultra"));
   const [ref, spec] = [join(root, "ref.png"), join(root, "spec.md")];
   const first = await cx.call("run", { prompt: "FAKE:image draw it", worker: "cx", allow_edits: true, files: [ref, spec] });

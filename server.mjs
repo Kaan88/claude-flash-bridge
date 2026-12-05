@@ -886,7 +886,7 @@ function workersText() {
   if (!list.length) return "";
   return (
     "NAMED WORKERS: when the user names one of these, call this tool with its name as `agent` (no `model` needed; `effort` overrides its default). They run Claude Code itself, or the Codex CLI where marked:\n" +
-    list.map(([n, w]) => `${n} (${w.runs === "codex" ? `Codex ${w.model || "default"}` : w.model}${w.effort ? ` ${w.effort}` : ""}${w.readOnly ? ", read-only" : ""})${w.description ? `: ${w.description.slice(0, 90)}` : ""}`).join("\n") +
+    list.map(([n, w]) => `${n} (${w.runs === "codex" ? `Codex ${w.model || "default"}` : w.model}${w.effort ? ` ${w.effort}` : ""}${w.readOnly ? ", read-only" : ""}${w.runs === "codex" ? `, network + GitHub sign-in${w.network ? " in every job" : " in edit jobs"}` : ""})${w.description ? `: ${w.description.slice(0, 90)}` : ""}`).join("\n") +
     "\n\n"
   );
 }
@@ -1010,6 +1010,7 @@ function workerLine(w, isDefault) {
     if (w.effort) facts.push(`usually ${w.effort}`);
   }
   if (w.readOnly) facts.push("read-only");
+  if (w.runs === "codex") facts.push(`can use the network and the user's GitHub sign-in (push, post) in ${w.network ? "every job, read-only ones too (read-only is then only an instruction)" : "edit jobs"}: say in the task when it must not`);
   if (isDefault) facts.push("the default");
   return `${w.name} (${facts.join(", ")})${w.description ? `: ${w.description}` : ""}`;
 }
